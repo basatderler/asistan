@@ -1,4 +1,4 @@
-"""Pencereyi gerçek Chrome'da, sahte mikrofonla dener."""
+"""Sayfayı gerçek Chrome'da, pencereyi gerçek WebView2'de, sahte mikrofonla dener."""
 
 import asyncio
 import json
@@ -230,12 +230,24 @@ async def test_pencere_durumu_adaya_gider(ac, sayfa, ayri_dizin):
     assert olan == ["dinliyor", "konusuyor", "dinliyor", "kapali"]
 
 
-async def test_gercek_chrome_gizli_calisir_ve_geri_gelir(ac, monkeypatch, tmp_path, ayri_dizin):
+def test_webview2_yoksa_tarayicida_acilir(monkeypatch, tmp_path):
+    acilan = []
+    monkeypatch.setattr(pencere.Pencere, "_ac", ASIL_AC)
+    monkeypatch.setattr(pencere, "webview2_var", lambda: False)
+    monkeypatch.setattr(pencere.webbrowser, "open", acilan.append)
+    p = pencere.Pencere("http://127.0.0.1:1/", tmp_path / "web")
+    assert not p.bak() and not p.bak() and p.tarayicida and acilan == ["http://127.0.0.1:1/"]
+
+
+@pytest.mark.skipif(not pencere.webview2_var(), reason="WebView2 kurulu değil")
+async def test_gercek_pencere_gizli_calisir_ve_geri_gelir(ac, monkeypatch, tmp_path, ayri_dizin):
     ayri_dizin[sunucu.KASA] = IYI
     monkeypatch.setattr(pencere.Pencere, "_ac", ASIL_AC)
-    adres = await ac(SahteGemini())
+    sunucu.ayar_yaz({"uyandirma": "acik"})  # sayfa açılır açılmaz mikrofonu ister
+    duyulan_ses = []
+    adres = await ac(SahteGemini(), uyandirici=lambda: type("K", (), {"dinle": lambda self, p: duyulan_ses.append(p)})())
     bagli = ac.son["durum"]["pencereler"]
-    p = pencere.Pencere(adres + "/", tmp_path / "chrome", ("--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--mute-audio"))
+    p = pencere.Pencere(adres + "/", tmp_path / "web", ("--use-fake-device-for-media-stream", "--mute-audio"))
     u = p.u
 
     async def bekle(kosul):
@@ -247,6 +259,7 @@ async def test_gercek_chrome_gizli_calisir_ve_geri_gelir(ac, monkeypatch, tmp_pa
         assert not await asyncio.to_thread(p.bak)
         ilk = p.h
         await bekle(lambda: bagli)  # görünmezken sayfa çalışıyor
+        await bekle(lambda: len(duyulan_ses) > 25)  # mikrofon izni sorulmadan verildi, görünmezken de dinliyor
         assert ilk and not u.IsWindowVisible(ilk)
         p.goster()
         r = pencere.w.RECT()

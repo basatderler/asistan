@@ -1,24 +1,43 @@
-"""Asistan'ın Chrome penceresi. Mikrofon ve hoparlör onda olduğu için hep açıktır, ama çoğunlukla görünmez.
+"""Asistan'ın penceresi. Mikrofon ve hoparlör onda olduğu için hep açıktır, ama çoğunlukla görünmez.
+
+Pencerenin kendisi `webpencere.py`dir (WebView2) ve ayrı bir süreçtir: çökerse Asistan etkilenmez, yenisi açılır.
 
 Kullanıcı pencereyi kapatınca program kapanmaz: `bak` bunu görür ve yerine görünmez bir pencere açar.
 """
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import logging
 import os
 import subprocess
+import sys
 import threading
 import time
 import webbrowser
+import winreg
 from ctypes import wintypes as w
 from pathlib import Path
 
 log = logging.getLogger("asistan")
 
 BASLIK = "Asistan"
-SINIF = "Chrome_WidgetWin_1"
+WEBVIEW2 = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+# Görünmezken de sayfa tam hızda çalışsın ve ses, düğmeye basılmadan çalabilsin
+BAYRAKLAR = ("--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows")
+
+
+def webview2_var() -> bool:
+    """Windows 11'de hep vardır, Windows 10'da çoğunlukla. Kurulum programı yoksa kurar."""
+    for kok, yol in ((winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\{WEBVIEW2}"), (winreg.HKEY_CURRENT_USER, rf"Software\{WEBVIEW2}")):
+        try:
+            with winreg.OpenKey(kok, yol) as k:
+                if winreg.QueryValueEx(k, "pv")[0] not in ("", "0.0.0.0"):
+                    return True
+        except OSError:
+            continue
+    return False
 
 
 def _komut_satiri(pid: int) -> str:
@@ -52,23 +71,22 @@ class Pencere(PencereYok):
     def __init__(self, adres: str, profil: Path, ek: tuple[str, ...] = ()) -> None:
         self.adres, self.profil, self.ek = adres, profil, ek
         self.h: int | None = None
+        self.surec: subprocess.Popen | None = None
         self.gorunsun = self.kendiliginden = self.tarayicida = False
         self.kilit = threading.Lock()
         self.u = ctypes.WinDLL("user32")
         self.u.SetWindowPos.argtypes = [w.HWND, w.HWND, *[ctypes.c_int] * 4, w.UINT]
 
     def _bul(self) -> int | None:
-        """Bu profille açılmış Chrome penceresi. Kullanıcının kendi Chrome'una dokunmaz."""
+        """Bu profille açılmış pencere. Aynı adı taşıyan başka pencerelere dokunmaz."""
         u, bulunan = self.u, []
 
         @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
         def gor(h, _):
             ad = ctypes.create_unicode_buffer(64)
-            u.GetClassNameW(h, ad, 64)
-            if ad.value == SINIF:
-                u.GetWindowTextW(h, ad, 64)
-                if (u.IsWindowVisible(h) or ad.value == BASLIK) and str(self.profil) in _komut_satiri(self._surec(h)):
-                    bulunan.append(h)
+            u.GetWindowTextW(h, ad, 64)
+            if ad.value == BASLIK and str(self.profil) in _komut_satiri(self._surec(h)):
+                bulunan.append(h)
             return True
 
         u.EnumWindows(gor, 0)
@@ -104,25 +122,25 @@ class Pencere(PencereYok):
         return kapandi
 
     def _ac(self) -> int | None:
-        for kok in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
-            chrome = Path(os.environ.get(kok, "")) / "Google/Chrome/Application/chrome.exe"
-            if chrome.exists():
-                break
-        else:
+        if not webview2_var():
+            log.warning("WebView2 yok: pencere varsayılan tarayıcıda açılıyor")
             self.tarayicida = True
             webbrowser.open(self.adres)
             return None
-        subprocess.Popen([
-            str(chrome), f"--app={self.adres}", f"--user-data-dir={self.profil}", "--window-size=460,760", "--window-position=-32000,-32000", "--no-first-run",
-            "--no-default-browser-check", "--hide-crash-restore-bubble", "--autoplay-policy=no-user-gesture-required",
-            "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", *self.ek,
-        ])  # fmt: skip
+        if getattr(sys, "frozen", False):  # kurulum dosyasıyla kurulan sürüm
+            program = [str(Path(sys.executable).with_name("AsistanPencere.exe"))]
+        else:
+            program = [sys.executable, str(Path(__file__).with_name("webpencere.py"))]
+        ortam = {**os.environ, "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": " ".join((*BAYRAKLAR, *self.ek))}
+        self.surec = subprocess.Popen([*program, self.adres, str(self.profil)], env=ortam)
         son = time.monotonic() + 30
         while time.monotonic() < son:
             if h := self._bul():
                 return h
+            if self.surec.poll() is not None:
+                break
             time.sleep(0.01)
-        log.warning("Chrome penceresi açılmadı, yeniden denenecek")
+        log.warning("Pencere açılmadı (çıkış kodu %s), yeniden denenecek", self.surec.poll())
         return None
 
     def _one(self) -> None:
@@ -159,6 +177,10 @@ class Pencere(PencereYok):
             if self.h:
                 self.u.ShowWindow(self.h, 0)
 
-    def kapat(self) -> None:
+    def kapat(self, bekle: bool = False) -> None:
+        """`bekle`: program kapanırken. Kurulum, dosyaları ancak pencere de bitince değiştirebilir."""
         if self.h:
             self.u.PostMessageW(self.h, 0x10, 0, 0)  # WM_CLOSE
+        if bekle and self.surec:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.surec.wait(5)

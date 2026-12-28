@@ -17,7 +17,7 @@ DefaultDirName={autopf}\Asistan
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0
+MinVersion=10.0.17134
 CloseApplications=force
 RestartApplications=no
 SetupIconFile=..\web\simge.ico
@@ -56,6 +56,44 @@ Filename: "{app}\Asistan.exe"; Description: "Asistan'ı aç"; Flags: nowait post
 Filename: "{app}\Asistan.exe"; Parameters: "--kapat"; RunOnceId: "Kapat"
 
 [Code]
+const
+  WebView2Kaydi = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+  WebView2Adresi = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703';
+
+function WebView2Surumu(Kok: Integer): String;
+begin
+  if not RegQueryStringValue(Kok, WebView2Kaydi, 'pv', Result) or (Result = '0.0.0.0') then
+    Result := '';
+end;
+
+function WebView2Var: Boolean;
+begin
+  Result := (WebView2Surumu(HKLM32) <> '') or (WebView2Surumu(HKCU) <> '');
+end;
+
+// Windows 11'de hazır gelir, Windows 10'da eksik olabilir. Microsoft'un kendi kurucusu indirilir.
+procedure WebView2Kur;
+var
+  Kod: Integer;
+begin
+  WizardForm.StatusLabel.Caption := 'Microsoft WebView2 indirilip kuruluyor...';
+  try
+    DownloadTemporaryFile(WebView2Adresi, 'MicrosoftEdgeWebview2Setup.exe', '', nil);
+    Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'), '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, Kod);
+  except
+    Log('WebView2 indirilemedi: ' + GetExceptionMessage);
+  end;
+  if not WebView2Var then
+    SuppressibleMsgBox('Microsoft WebView2 kurulamadı. Asistan yine çalışır, ama penceresi varsayılan tarayıcınızda sekme olarak açılır.' + #13#10#13#10 +
+      'Sonradan şu adresten kurabilirsiniz:' + #13#10 + 'https://developer.microsoft.com/microsoft-edge/webview2', mbInformation, MB_OK, IDOK);
+end;
+
+procedure CurStepChanged(Adim: TSetupStep);
+begin
+  if (Adim = ssPostInstall) and not WebView2Var then
+    WebView2Kur;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Kod: Integer;

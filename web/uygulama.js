@@ -5,6 +5,7 @@ const SESSIZLIK_MS = 90_000; // bu kadar kimse konuşmazsa mikrofon kapanır
 const KONUSMA_ESIGI = 0.012;
 const ONAY_MS = 45_000; // onay beklenirken daha geç uyur
 const BASKA_PENCERE = 4001;
+const PENCEREDE = Boolean(window.chrome?.webview); // Asistan'ın kendi penceresi mi, tarayıcı sekmesi mi
 
 let acik = null; // { ws, akis, giris, cikis } mikrofon açıkken
 let calanlar = new Set();
@@ -57,7 +58,7 @@ async function ac(bekle = false) {
   durum('baglaniyor');
   const bu = (acik = {});
   try {
-    if ((await navigator.permissions.query({ name: 'microphone' })).state === 'prompt') await goster();
+    if (!PENCEREDE && (await navigator.permissions.query({ name: 'microphone' })).state === 'prompt') await goster();
     bu.akis = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
     if (acik !== bu) return bu.akis.getTracks().forEach((t) => t.stop());
     bu.giris = new AudioContext({ sampleRate: 16000 });
@@ -69,7 +70,7 @@ async function ac(bekle = false) {
     kapat();
     if (e.name === 'NotAllowedError') goster();
     else if (bekle) yenidenBekle();
-    $('hata').textContent = e.name === 'NotAllowedError' ? 'Mikrofon izni verilmedi. Adres çubuğundaki kilit simgesinden izin verin.' : `Mikrofon açılamadı: ${e.message}`;
+    $('hata').textContent = e.name === 'NotAllowedError' ? `Mikrofon izni verilmedi. ${PENCEREDE ? 'Windows Ayarları > Gizlilik ve güvenlik > Mikrofon bölümünden masaüstü uygulamalarına' : 'Adres çubuğundaki kilit simgesinden'} izin verin.` : `Mikrofon açılamadı: ${e.message}`;
     return;
   }
   const ws = (bu.ws = new WebSocket(`ws://${location.host}/ses${bekle ? '?bekle=1' : ''}`));

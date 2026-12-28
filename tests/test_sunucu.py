@@ -358,8 +358,8 @@ async def test_pencere_kapaninca_surer_tamamen_kapatinca_durur(ac, http):  # noq
             olan.append("bak")
             return len(olan) == 2  # ikinci bakışta kullanıcı kapatmış
 
-        def kapat(self):
-            olan.append("kapat")
+        def kapat(self, bekle=False):
+            olan.append("kapat ve bekle" if bekle else "kapat")
 
     adres = await ac(SahteGemini(), pencere=Sahte())
     app = ac.son
@@ -374,7 +374,7 @@ async def test_pencere_kapaninca_surer_tamamen_kapatinca_durur(ac, http):  # noq
     async with http.post(adres + "/kapat", headers={"Origin": adres}) as r:
         assert r.status == 200
     await asyncio.wait_for(is_, 2)
-    assert olan[-1] == "kapat"
+    assert olan[-1] == "kapat ve bekle"
 
 
 async def test_kurulum_acik_olani_kapatip_bitmesini_bekler(monkeypatch, ac):

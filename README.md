@@ -12,13 +12,13 @@ https://github.com/user-attachments/assets/2996cf17-19bb-4d69-b1a3-c3d2604beec5
 
 ## Kurulum
 
-**Bilgisayar** (Windows 10 veya 11, 64 bit)
+**Bilgisayar** (Windows 10 1803 veya üstü, 64 bit)
 
 1. [Son sürümden](https://github.com/basatderler/asistan/releases/latest) `Asistan-Kurulum-….exe` dosyasını indirip çalıştır. Yönetici izni istemez.
 2. Dosya dijital imzalı olmadığı için Windows "bilgisayarınızı korudu" diyebilir: **Ek bilgi > Yine de çalıştır**. Dosyanın bozulmadığını sürümdeki `SHA256SUMS.txt` ile denetleyebilirsin.
 3. [Google AI Studio](https://aistudio.google.com/apikey)'dan bir Gemini anahtarı al, ilk açılışta pencereye gir.
 
-Google Chrome gerekir; yoksa pencere varsayılan tarayıcıda sıradan bir sekme olarak açılır ve gizlenemez. WinRust kuruluysa Asistan onun dinamik adasında yaşar, değilse baloncuk ekranın üst ortasında çıkar.
+Hangi tarayıcıyı kullandığın fark etmez: pencere, Windows'un WebView2 bileşeniyle çizilir. Windows 11'de hazır gelir, eksikse kurulum Microsoft'tan indirip kurar. WinRust kuruluysa Asistan onun dinamik adasında yaşar, değilse baloncuk ekranın üst ortasında çıkar.
 
 **Telefon** (isteğe bağlı, Android 12 veya üstü): aynı sayfadaki `Asistan-….apk` dosyasını kur, sonra [telefondan kullan](#kullanım) adımlarını izle.
 
@@ -31,7 +31,7 @@ Google Chrome gerekir; yoksa pencere varsayılan tarayıcıda sıradan bir sekme
 - **Adıyla uyandır:** “Asistan” deyince uyan seçeneğini aç, sonra "Asistan, bugün hava nasıl?" de. 15 saniye sessizlikten sonra yeniden adını bekler. Beklerken ses yalnızca bu bilgisayarda dinlenir, Google'a gitmez.
 - **Bilgisayarla birlikte başlar:** Kurulumda işaretliyse penceresini göstermeden açılır. İstemezsen Görev Yöneticisi > Başlangıç uygulamaları'ndan kapat.
 - **Ada:** Soldaki turkuaz nokta "Asistan" denmesini beklediğini gösterir. Dinlerken renkler salınır, duyduğu söz ve cevabı adanın altındaki baloncukta çıkar. Baloncuğa sol tık pencereyi açar, sağ tık baloncuğu kapatır.
-- **Pencere:** "Pencereni aç" de, baloncuğa tıkla veya kısayola bas. Pencereyi kapatınca program durmaz: mikrofon Chrome'da olduğu için yerine görünmez bir pencere açılır. Alarm çalınca pencere kendiliğinden gelir.
+- **Pencere:** "Pencereni aç" de, baloncuğa tıkla veya kısayola bas. Pencereyi kapatınca program durmaz: mikrofon pencerede olduğu için yerine görünmez bir pencere açılır. Alarm çalınca pencere kendiliğinden gelir.
 - **Ekranı kullandır:** Pencereden “Ekranımı görüp kullanabilsin” seçeneğini aç, sonra "Not Defteri'ne şunu yaz", "bu listede kahveyi işaretle" gibi iste. Ekrana yalnızca sen isteyince bakar; o sırada ekranın çevresi turkuaz olur.
   - Durdurmak için "dur" de veya iki kez Esc'e bas. "Dur" bu bilgisayarda çevrimdışı da dinlenir. Fareyi veya klavyeyi kullanırsan bekler, bırakınca sürdürür.
   - Gönder, Sil, Öde, Paylaş gibi düğmelere ve mesaj kutusunda Enter'a basmadan önce "evet" demeni bekler. Şifre kutusuna, komut satırına ve kendi penceresine dokunmaz.
@@ -56,7 +56,7 @@ Google Chrome gerekir; yoksa pencere varsayılan tarayıcıda sıradan bir sekme
 
 ## Kaynaktan çalıştırma
 
-[uv](https://docs.astral.sh/uv/) ve Google Chrome gerekir.
+[uv](https://docs.astral.sh/uv/) ve WebView2 (Windows 11'de hazır gelir) gerekir.
 
 ```powershell
 git clone https://github.com/basatderler/asistan.git
@@ -67,7 +67,7 @@ uv sync
 
 - **Uyandırma sözü:** [vosk-model-small-tr-0.3](https://alphacephei.com/vosk/models) (Apache 2.0) içeriğini `%USERPROFILE%\.asistan\model` klasörüne koy. Yoksa uyandırma kapalı kalır, "dur" da yalnızca Google'ın yazıya dökmesinden anlaşılır. Kurulum dosyası modeli yanında getirir.
 - **Bilgisayarla birlikte başlatma:** `powershell -ExecutionPolicy Bypass -File otomatik-baslat.ps1` bir oturum açma görevi kurar, sonuna `-Kaldir` eklenirse kaldırır.
-- **Test:** `uv run pytest`
+- **Test:** `uv run pytest`. Sayfa testleri için Google Chrome kurulu olmalı.
 - **Kurulum dosyası:** `powershell -ExecutionPolicy Bypass -File paket\paketle.ps1`, çıktı `dist` klasöründe. [Inno Setup 6](https://jrsoftware.org/isinfo.php) ve ses modeli gerekir.
 - **Telefon uygulaması:** `android` klasöründe `gradlew :app:testDebugUnitTest :app:assembleRelease`, çıktı `app/build/outputs/apk/release/app-release.apk`. İmza için `android/asistan.jks` ve `android/keystore.properties` gerekir; ikisi de depoda yok, yedeğini ayrı sakla. Kaybolursa telefondaki uygulama güncellenemez, kaldırılıp yeniden kurulur. `-Pdeneme` yalnızca öykünücü içindir, telefona o sürümü kurma.
 - **Model:** Gemini modeli `ASISTAN_MODEL` ortam değişkeniyle değiştirilebilir.
@@ -89,10 +89,11 @@ uv sync
 | `hazirlik.py` | Ekranı görülebilir hale getirme: uyandırma, sanal ekran, parola istemeyen kilit perdesi |
 | `uyandirma.py` | "Asistan" sözünü ve ekran kullanılırken "dur"u çevrimdışı tanır (Vosk) |
 | `ada.py` | Dinamik adadaki renkler, nokta ve cevap baloncuğu. WinRust'ı değiştirmez, üstüne kendi saydam pencerelerini çizer |
-| `pencere.py` | Chrome penceresini görünmez tutar, gösterir, kapatılırsa yeniden açar |
+| `pencere.py` | Pencereyi görünmez tutar, gösterir, kapatılırsa yeniden açar |
+| `webpencere.py` | Pencerenin kendisi: `web/` sayfasını WebView2 ile gösterir, ayrı süreçte çalışır |
 | `web/` | Pencere: mikrofon, hoparlör, yazılar, alarm sesi, 20 cümlelik test |
 | `android/` | Telefon uygulaması (Kotlin, Compose) |
-| `tests/` | `uv run pytest` (Chrome gerekir) |
+| `tests/` | `uv run pytest` |
 | `otomatik-baslat.ps1` | Kaynaktan çalıştıranlar için oturum açma görevi |
 | `paket/` | Kurulum dosyasının tarifi (PyInstaller, Inno Setup) |
 

@@ -1,6 +1,6 @@
-"""Asistan: tarayıcıdaki mikrofon ve hoparlör ile Gemini Live arasındaki köprü.
+"""Asistan: penceredeki mikrofon ve hoparlör ile Gemini Live arasındaki köprü.
 
-Mikrofonu tarayıcı açar, çünkü yankı engelleme (asistanın kendi sesini duymaması) orada hazır.
+Mikrofonu penceredeki sayfa açar, çünkü yankı engelleme (asistanın kendi sesini duymaması) orada hazır.
 Gemini anahtarı yalnızca bu programda kalır, pencereye hiç gönderilmez.
 """
 
@@ -1225,11 +1225,11 @@ async def pencereyi_koru(app: web.Application) -> None:
             issiz = 0
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(app["cik"].wait(), 0.5)
-    pencere.kapat()
+    await asyncio.to_thread(pencere.kapat, True)
 
 
 async def calistir(kucuk: bool = False) -> None:
-    pencere = Pencere(f"http://127.0.0.1:{KAPI}/", DIZIN / "pencere-chrome")
+    pencere = Pencere(f"http://127.0.0.1:{KAPI}/", DIZIN / "pencere-web")
     ekran = Ekran(Windows(), pencere.bizim, pencere.gizle) if sys.platform == "win32" else None
     app = uygulama(ada=Ada(pencere.goster), pencere=pencere, ekran=ekran)
     kosucu = web.AppRunner(app, access_log=None, shutdown_timeout=2)
