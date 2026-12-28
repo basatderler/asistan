@@ -1,4 +1,4 @@
-"""Bu bilgisayarda yapılan işler: uygulama ve site açma, mesaj taslağı, ses düzeyi, pencereyi öne getirme."""
+"""Bu bilgisayarda yapılan işler: uygulama ve site açma, pencere kapatma, mesaj taslağı, ses düzeyi."""
 
 from __future__ import annotations
 
@@ -10,7 +10,9 @@ import re
 import subprocess
 import time
 import webbrowser
+from collections.abc import Callable
 from ctypes import wintypes
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -90,6 +92,110 @@ def uygulama_ac(ad: str) -> dict:
     if ac_ve_gor(f"shell:AppsFolder\\{kimlik}"):
         return {"acildi": True, "uygulama": ad}
     return {"acildi": "belirsiz", "uygulama": ad, "not": "Başlatıldı ama penceresi henüz görünmedi. Kullanıcıya böyle söyle."}
+
+
+# -- pencere kapatma ----------------------------------------------------------------------
+
+TARAYICI = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi"}
+UCBIRIM = {"windowsterminal", "conhost", "openconsole", "cmd", "powershell", "pwsh"}
+# Başlığında adı yazmayan programların söylenen adları
+LAKAP = {
+    "chrome": "Google Chrome tarayıcı", "msedge": "Microsoft Edge tarayıcı", "firefox": "Mozilla Firefox tarayıcı", "explorer": "Dosya Gezgini klasör", "winword": "Word", "powerpnt": "PowerPoint",
+    "code": "Visual Studio VS Code", "taskmgr": "Görev Yöneticisi", "regedit": "Kayıt Defteri", **dict.fromkeys(UCBIRIM, "Windows Terminal PowerShell komut satırı istemi cmd"),
+}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Acik:
+    """Alt+Tab'da görünen bir pencere."""
+
+    h: int
+    baslik: str
+    program: str  # dosya adı, uzantısız ve küçük harf
+    kucuk: bool = False  # simge durumunda
+
+    def uyar(self, aranan: list[str]) -> tuple[bool, bool]:
+        """(uyuyor mu, kesin mi). Tarayıcıda yalnız sekmenin adı, uçbirimde yalnız program adı uyduysa kesin değildir: yanlış iş kapanabilir."""
+        def icinde(yazi: str) -> bool:
+            return all(any(k.startswith(a) for k in sade(yazi).split()) for a in aranan)
+
+        baslikta, adinda = icinde(self.baslik), icinde(f"{self.program} {LAKAP.get(self.program, '')}")
+        return baslikta or adinda or icinde(f"{self.baslik} {self.program}"), adinda if self.program in TARAYICI else baslikta if self.program in UCBIRIM else True
+
+
+def program(pid: int) -> str:
+    """Sürecin dosya adı, küçük harf: chrome.exe"""
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype, k.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+    k.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.LPWSTR, ctypes.c_void_p]
+    if not (surec := k.OpenProcess(0x1000, False, pid)):  # QUERY_LIMITED_INFORMATION
+        return ""
+    try:
+        yol, n = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+        return os.path.basename(yol.value).lower() if k.QueryFullProcessImageNameW(surec, 0, yol, ctypes.byref(n)) else ""
+    finally:
+        k.CloseHandle(surec)
+
+
+def _gorunur(h: int) -> bool:
+    gizli = ctypes.c_int()
+    ctypes.windll.dwmapi.DwmGetWindowAttribute(wintypes.HWND(h), 14, ctypes.byref(gizli), 4)  # DWMWA_CLOAKED: uykudaki mağaza uygulaması
+    return bool(ctypes.windll.user32.IsWindowVisible(wintypes.HWND(h))) and not gizli.value
+
+
+def acik_pencereler() -> list[Acik]:
+    """En öndeki başta. Masaüstü, görev çubuğu ve ada gibi kabuk parçaları araç penceresidir, listeye girmez."""
+    u, liste = ctypes.windll.user32, []
+    for h, ad in _pencereler().items():
+        if not u.GetWindowLongW(wintypes.HWND(h), -20) & 0x80 and _gorunur(h):  # WS_EX_TOOLWINDOW
+            pid = wintypes.DWORD()
+            u.GetWindowThreadProcessId(wintypes.HWND(h), ctypes.byref(pid))
+            liste.append(Acik(h, ad, program(pid.value).removesuffix(".exe"), bool(u.IsIconic(wintypes.HWND(h)))))
+    return liste
+
+
+def _kapat(secilen: list[Acik], sure: float = 2.5) -> dict:
+    """X'e basmakla aynı: program kaydetmeyi sorabilir, zorla kapatılmaz."""
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    yetkisiz = [p for p in secilen if not u.PostMessageW(wintypes.HWND(p.h), 0x10, 0, 0) and ctypes.get_last_error() == 5]  # WM_CLOSE
+    son = time.monotonic() + sure
+    while (kalan := [p for p in secilen if _gorunur(p.h)]) and len(kalan) > len(yetkisiz) and time.monotonic() < son:
+        time.sleep(0.05)
+    sonuc: dict = {"kapandi": [p.baslik[:80] for p in secilen if p not in kalan]}
+    if yetkisiz := [p.baslik[:80] for p in yetkisiz if p in kalan]:
+        sonuc["yonetici_penceresi"] = yetkisiz
+    if duran := [p.baslik[:80] for p in kalan if p.baslik[:80] not in yetkisiz]:
+        sonuc["kapanmadi"] = duran
+    if kalan:
+        sonuc["not"] = "Kapanmayanı kapandı deme. Kapanmayan pencere büyük olasılıkla kaydetmeyi soruyor: kullanıcıya söyle, kaydedip kaydetmeyeceğine o karar verir. Yönetici olarak açılmış pencereyi yalnızca kullanıcı kapatabilir."
+    return sonuc
+
+
+def pencere_kapat(ad: str = "", no: int | None = None, hepsi: bool = False, bizim: Callable[[int], bool] = lambda h: False) -> dict:
+    """`no`: önceki yanıttaki seçeneğin numarası. Ad ve no yoksa en öndeki pencere; `hepsi` ile bütün pencereler, onaydan sonra."""
+    kendi = {"hata": "Bu senin kendi penceren. Gizlemek için asistan_penceresi aracını kullan."}
+    aranan, acik = sade(ad).split(), [p for p in acik_pencereler() if not bizim(p.h)]
+    if aranan == ["asistan"]:
+        return kendi
+    if no is not None:
+        secilen = [p for p in acik if p.h == no]
+        return _kapat(secilen) if secilen else {"hata": "O pencere artık açık değil."}
+    if not aranan and hepsi:
+        if not acik:
+            return {"hata": "Açık pencere yok."}
+        return {"ozet": f"Açık olan {len(acik)} pencerenin hepsi kapatılacak.", "dugme": "Evet, hepsini kapat", "yap": lambda: _kapat([p for p in acik if _gorunur(p.h)], 1.5)}
+    if not aranan:
+        if bizim(ctypes.windll.user32.GetForegroundWindow() or 0):
+            return kendi
+        return _kapat(onde[:1]) if (onde := [p for p in acik if not p.kucuk]) else {"hata": "Önde açık bir pencere yok."}
+    uyan = [(p, kesin) for p in acik for uydu, kesin in [p.uyar(aranan)] if uydu]
+    if not uyan:
+        return {"hata": f"{ad} adında açık pencere yok."}
+    if hepsi or len(uyan) == 1 and uyan[0][1]:
+        return _kapat([p for p, _ in uyan])
+    neden = "Birden çok pencere uyuyor, hangisi olduğunu veya hepsini mi istediğini sor." if len(uyan) > 1 else (
+        "Bu bir tarayıcı sekmesi. Pencere kapanırsa öteki sekmeler de kapanır: kullanıcıya bunu söyleyip sor." if uyan[0][0].program in TARAYICI else "Penceresinin başlığı farklı, içinde başka bir iş sürüyor olabilir: başlığını söyleyip bunu mu istediğini sor.")  # fmt: skip
+    return {"hata": f"Henüz kapatılmadı. {neden} Yanıt gelince no ile yeniden çağır.", "secenekler": [{"no": p.h, "baslik": p.baslik[:80]} for p, _ in uyan[:6]]}
 
 
 def site_ac(adres: str) -> dict:

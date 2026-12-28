@@ -133,6 +133,7 @@ def ayri_dizin(tmp_path, monkeypatch):
     monkeypatch.setattr(bilgisayar.webbrowser, "open", yasak)
     monkeypatch.setattr(bilgisayar, "_hoparlor", yasak)
     monkeypatch.setattr(bilgisayar, "klasorde_goster", yasak)
+    monkeypatch.setattr(bilgisayar, "_kapat", yasak)  # kullanıcının açık pencereleri
     kokler = {"İndirilenler": tmp_path / "ind", "Belgeler": tmp_path / "bel"}
     for k in (*kokler.values(), tmp_path / "cop"):
         k.mkdir()

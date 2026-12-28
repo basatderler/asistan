@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 import time
 from datetime import datetime, timedelta
 
@@ -31,6 +33,90 @@ async def test_uygulama_acildi_demeden_once_penceresini_gorur(monkeypatch, ortam
     monkeypatch.setattr(bilgisayar.ctypes.windll.user32, "GetForegroundWindow", lambda: 1)
     assert bilgisayar.uygulama_ac("ayarlar")["acildi"] == "belirsiz"
     assert "yüklü değil" in bilgisayar.uygulama_ac("Telegram")["hata"] and "secenekler" in bilgisayar.uygulama_ac("git")
+
+
+GERCEK_KAPAT = bilgisayar._kapat
+
+
+class Masa:
+    """Sahte pencereler: `inatci` olanlar kapanmaz (kaydetmeyi soruyor)."""
+
+    def __init__(self, monkeypatch, *pencereler, inatci=(), onde=0):
+        self.acik, self.kapanan, self.inatci = [bilgisayar.Acik(i + 1, *p) for i, p in enumerate(pencereler)], [], inatci
+        monkeypatch.setattr(bilgisayar, "acik_pencereler", lambda: list(self.acik))
+        monkeypatch.setattr(bilgisayar, "_kapat", self.kapat)
+        monkeypatch.setattr(bilgisayar, "_gorunur", lambda h: any(p.h == h for p in self.acik))
+        monkeypatch.setattr(bilgisayar.ctypes.windll.user32, "GetForegroundWindow", lambda: onde)
+
+    def kapat(self, secilen, sure=0):
+        self.kapanan += [p.h for p in secilen]
+        self.acik = [p for p in self.acik if p not in secilen]
+        return {"kapandi": [p.baslik for p in secilen]}
+
+
+PENCERELER = [("Windows PowerShell", "windowsterminal"), ("Barış Manço - YouTube - Google Chrome", "chrome"), ("fatura.txt - Not Defteri", "notepad"), ("Kayıt Defteri Düzenleyicisi", "regedit"), ("Gülpembe", "spotify"), ("Belgeler", "explorer")]
+
+
+@pytest.mark.parametrize("ad, h", [("PowerShell", 1), ("chrome", 2), ("Not Defteri", 3), ("kayıt defteri", 4), ("Spotify", 5), ("dosya gezgini", 6), ("", 1)])
+async def test_her_pencere_kapatilir(monkeypatch, ortam, ad, h):
+    ortam.onceki_soz = "Kapat."
+    m = Masa(monkeypatch, *PENCERELER)
+    assert (await araclar.calistir("pencere_kapat", {"ad": ad}, ortam))["kapandi"] == [PENCERELER[h - 1][0]] and m.kapanan == [h]
+
+
+async def test_belirsiz_pencere_sorulmadan_kapanmaz(monkeypatch, ortam):
+    ortam.onceki_soz = "Kapat."
+    kapat = lambda **g: araclar.calistir("pencere_kapat", g, ortam)  # noqa: E731
+    m = Masa(monkeypatch, *PENCERELER, ("derleme sürüyor", "windowsterminal", True))
+    s = await kapat(ad="powershell")  # ikincisinin başlığında yazmıyor ama o da uçbirim
+    assert [p["no"] for p in s["secenekler"]] == [1, 7] and m.kapanan == []
+    assert (await kapat(no=7))["kapandi"] == ["derleme sürüyor"] and "artık açık değil" in (await kapat(no=7))["hata"]
+    s = await kapat(ad="youtube")
+    assert "sekme" in s["hata"] and [p["no"] for p in s["secenekler"]] == [2] and m.kapanan == [7]
+    assert "açık pencere yok" in (await kapat(ad="Telegram"))["hata"] and "geçersiz" in (await kapat(no="1"))["hata"]
+    m = Masa(monkeypatch, ("derleme sürüyor", "windowsterminal"))
+    assert "başlığı farklı" in (await kapat(ad="powershell"))["hata"] and m.kapanan == []
+    assert (await kapat(ad="powershell", hepsi=True))["kapandi"] == ["derleme sürüyor"]
+
+
+async def test_butun_pencereler_onayla_kapanir_asistaninki_kalir(monkeypatch, ortam):
+    ortam.onceki_soz = "Kapat."
+    m = Masa(monkeypatch, ("Asistan", "chrome"), *PENCERELER, onde=1)
+    monkeypatch.setattr(ortam.pencere, "bizim", lambda h: h == 1, raising=False)
+    for g in ({}, {"ad": "Asistan"}):  # öndeki kendi penceresiyken arkadakini kapatmaz
+        assert "asistan_penceresi" in (await araclar.calistir("pencere_kapat", g, ortam))["hata"]
+    s = await araclar.calistir("pencere_kapat", {"hepsi": True}, ortam)
+    assert "6 pencerenin hepsi" in s["onay_gerekiyor"] and m.kapanan == []
+    assert ortam.onay.dugmeyle(ortam.onay.goster()["no"], True) and m.kapanan == [2, 3, 4, 5, 6, 7]
+
+
+@pytest.mark.parametrize("soz, onceki, g, kapanir", [
+    ("PowerShell'i kapat.", "", {}, True), ("Chrome'dan çık.", "", {}, True), ("Şunu kapatır mısın?", "", {}, True), ("", "Kaydet ve kapat.", {}, True), ("Hepsini.", "PowerShell'i kapat.", {"hepsi": True}, True), ("İkincisi.", "", {"no": 1}, True),
+    ("Chrome'u küçült.", "Sesi kapat.", {}, False), ("PowerShell'i değil yaz.", "", {}, False), ("Chrome'u kapatma.", "", {}, False), ("Kapalı mı?", "", {}, False), ("", "", {}, False), ("Hepsini oku.", "", {"hepsi": True}, False),
+])  # fmt: skip
+async def test_kapat_denmeden_pencere_kapanmaz(monkeypatch, ortam, soz, onceki, g, kapanir):
+    async def son_soz():
+        return soz
+
+    ortam.son_soz, ortam.onceki_soz, m = son_soz, onceki, Masa(monkeypatch, PENCERELER[0])
+    s = await araclar.calistir("pencere_kapat", {"ad": "PowerShell", **g}, ortam)
+    assert (m.kapanan, "hata" in s) == (([1], False) if kapanir else ([], True))
+
+
+def test_gercek_pencere_kapanir_kaydetmeyi_soran_zorlanmaz(monkeypatch):
+    monkeypatch.setattr(bilgisayar, "_kapat", GERCEK_KAPAT)  # yalnızca burada açılanlar
+    kod = "import sys, tkinter as t; k = t.Tk(); k.title(sys.argv[1]); k.geometry('200x80+40+40'); 'inat' in sys.argv[1] and k.protocol('WM_DELETE_WINDOW', lambda: None); k.after(20000, k.destroy); k.mainloop()"
+    surecler = [subprocess.Popen([sys.executable, "-c", kod, ad]) for ad in ("Deneme uysal pencere", "Deneme inatçı pencere")]
+    try:
+        son = time.monotonic() + 10
+        while sum(p.baslik.startswith("Deneme ") for p in bilgisayar.acik_pencereler()) < 2 and time.monotonic() < son:
+            time.sleep(0.1)
+        assert bilgisayar.pencere_kapat("deneme uysal") == {"kapandi": ["Deneme uysal pencere"]}
+        s = bilgisayar.pencere_kapat("deneme inatçı")
+        assert s["kapandi"] == [] and s["kapanmadi"] == ["Deneme inatçı pencere"] and "kaydet" in s["not"]
+    finally:
+        for s in surecler:
+            s.kill()
 
 
 @pytest.mark.parametrize("adres, sonuc", [("youtube.com", "https://youtube.com"), ("https://www.youtube.com/results?search_query=bar%C4%B1%C5%9F", None), ("http://a.b.com/x", None)])

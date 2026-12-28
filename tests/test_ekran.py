@@ -174,6 +174,7 @@ def test_dokunulmayan_yerler():
     a, e = kur({(1, 1): Nesne("Evet, sil", DUGME, pencere=99), (2, 2): Nesne("PS C:\\>", surec="windowsterminal.exe", pencere=2), (3, 3): Nesne("Aç:", KUTU, surec="explorer.exe", baslik="Çalıştır", pencere=3)})
     for n in (1, 2, 3):
         assert "hata" in e.tikla(n, n, "x") and "hata" in e.yaz("x", n, n) and "hata" in e.kaydir(n, n, "asagi") and "hata" in e.surukle(n, n, 9, 9, "x")
+    assert "pencere_kapat" in e.tikla(2, 2, "Kapat")["hata"]  # uçbirimde fare yok ama kapatmanın yolu söylenir
     a.odakta = Nesne("Vazgeç", DUGME, pencere=99)  # Asistan'ın onay kutusu öndeyken klavyeyle de onaylayamaz
     assert "hata" in e.tus("enter") and "hata" in e.yaz("x")
     a.odakta = Nesne("Parola", KUTU, sifre=True, pencere=1)

@@ -27,7 +27,7 @@ def dosya(klasor, ad, metin="x", yas=0):
 # -- onay
 
 
-@pytest.mark.parametrize("soz", ["Evet.", "evet", "EVET", "Evet, sil.", "Evet, sil lütfen.", "Evet evet.", "Onaylıyorum."])
+@pytest.mark.parametrize("soz", ["Evet.", "evet", "EVET", "Evet, sil.", "Evet, sil lütfen.", "Evet evet.", "Evet, kapat.", "Onaylıyorum."])
 def test_net_onay(soz):
     assert onay.evet_mi(soz)
 

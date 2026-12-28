@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import ctypes
 import logging
-import os
 import re
 import threading
 import time
@@ -18,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as w
 from dataclasses import dataclass
 
-from bilgisayar import sade
+from bilgisayar import program, sade
 from hafiza import numara_gizli_mi
 from hazirlik import Guc, Hazirlik
 
@@ -83,7 +82,7 @@ def kritik(*adlar: str) -> str:
 
 def engel(n: Nesne) -> str:
     if n.surec in UCBIRIM or n.surec == "explorer.exe" and sade(n.baslik) in ("calistir", "run") or "terminal" in sade(n.ad).split():
-        return "Komut satırı, Çalıştır penceresi ve sistem araçları kullanılamaz. Kullanıcıya bunu kendisinin yapması gerektiğini söyle."
+        return "Komut satırında, Çalıştır penceresinde ve sistem araçlarında tıklanamaz ve yazılamaz. İstenen pencereyi kapatmaksa pencere_kapat aracını çağır; başka bir şeyse kullanıcıya bunu kendisinin yapması gerektiğini söyle."
     return ""
 
 
@@ -607,7 +606,7 @@ class Windows:
                 e = self.gezgin.GetParentElement(e)
         except Exception as hata:  # COMError: uygulama yanıt vermiyor veya nesne kayboldu
             log.info("Ekrandaki nesne okunamadı: %s", type(hata).__name__)
-        return Nesne(ad, tur, sifre, _program(pid.value), h, baslik.value)
+        return Nesne(ad, tur, sifre, program(pid.value), h, baslik.value)
 
     def nesne(self, x: int, y: int) -> Nesne:
         return self._nesne(self.u.WindowFromPoint(w.POINT(x, y)), lambda: self.uia.ElementFromPoint(self.nokta(x, y)))
@@ -700,16 +699,3 @@ class _Cerceve:
         for h in self.pencereler:
             self.u.DestroyWindow(h)
         self.p.GdiplusShutdown(self.jeton)
-
-
-def _program(pid: int) -> str:
-    k = ctypes.WinDLL("kernel32")
-    k.OpenProcess.restype, k.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
-    k.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, w.DWORD, w.LPWSTR, ctypes.c_void_p]
-    if not (surec := k.OpenProcess(0x1000, False, pid)):  # QUERY_LIMITED_INFORMATION
-        return ""
-    try:
-        yol, n = ctypes.create_unicode_buffer(1024), w.DWORD(1024)
-        return os.path.basename(yol.value).lower() if k.QueryFullProcessImageNameW(surec, 0, yol, ctypes.byref(n)) else ""
-    finally:
-        k.CloseHandle(surec)

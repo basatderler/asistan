@@ -178,6 +178,8 @@ async def test_ayar_yeni_oturuma_yansir(ac, http):
     assert ayar == {"ses": "Kore", "tempo": "canli", "sehir": "İzmirYeni kural "[:-1], "uyandirma": "kapali", "ekran": "kapali"}
     o = sunucu.oturum_ayari(sunucu.ayar_oku(), "t")
     assert o.speech_config.voice_config.prebuilt_voice_config.voice_name == "Kore" and o.speech_config.language_code == "tr-TR"
+    # Yazıya dökme de Türkçe dinlemeli: dil verilmeyince "PowerShell'i aç" İspanyolca sanılıyordu
+    assert o.input_audio_transcription.language_codes == ["tr-TR"] and {"Asistan", "PowerShell"} <= set(o.input_audio_transcription.custom_vocabulary)
     (sunucu.DIZIN / "ayar.json").write_text("bozuk", encoding="utf-8")
     assert sunucu.ayar_oku() == sunucu.VARSAYILAN
 
@@ -378,3 +380,19 @@ async def test_pencere_sesle_acilir(ortam):
     ortam.pencere = type("P", (), {"goster": lambda self: olan.append("aç"), "gizle": lambda self: olan.append("gizle")})()
     assert await araclar.calistir("asistan_penceresi", {"goster": True}, ortam) == {"pencere": "gösterildi"}
     assert await araclar.calistir("asistan_penceresi", {"goster": False}, ortam) == {"pencere": "gizlendi"} and olan == ["aç", "gizle"]
+
+
+async def test_pencere_ancak_kapat_denince_kapanir(ac, http, monkeypatch):
+    """Model aracı yanlışlıkla çağırsa da kullanıcının sözü sunucuda denetlenir."""
+    kapanan = []
+    monkeypatch.setattr(bilgisayar, "pencere_kapat", lambda ad, *_: kapanan.append(ad) or {"kapandi": [ad]})
+    g = SahteGemini(lambda o, n: o.ver(duyulan("Chrome'u küçült." if n == 1 else "Chrome'u kapat."), arac("pencere_kapat", str(n), ad="Chrome")), arac_sonrasi=(soylenen("Tamam."), icerik(**BITTI)))
+    adres = await ac(g)
+    async with http.ws_connect(adres + "/ses", headers={"Origin": adres}) as ws:
+        for no, beklenen in ((1, []), (2, ["Chrome"])):
+            await ws.send_bytes(b"\0\0")
+            async with asyncio.timeout(5):
+                while len(g.arac_yanitlari) < no:
+                    await asyncio.sleep(0.02)
+            assert kapanan == beklenen
+            await asyncio.sleep(0.1)  # tur bitsin

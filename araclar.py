@@ -19,7 +19,7 @@ from ekran import EkranYok
 from google.genai import types
 from hafiza import Hafiza
 from hatirlatici import GUNLER, Hatirlaticilar
-from onay import Onay
+from onay import Onay, kapat_dendi_mi
 from pencere import PencereYok
 
 log = logging.getLogger("asistan")
@@ -127,7 +127,7 @@ def _tanim(ad: str, aciklama: str, alanlar: dict, zorunlu: tuple = ()) -> types.
 
 EKRAN = ("ekran_ac", "tikla", "yaz", "tus", "kaydir", "surukle", "bekle")  # sonucu ancak yeni ekran görüntüsünde belli olanlar
 SESSIZ = (*EKRAN, "ekran_kapat")  # yanıtı modeli konuşturmadan verilebilenler
-EKRANI_DEGISTIREN = (*EKRAN, "onay_ver", "uygulama_ac", "site_ac", "dosya_ac")
+EKRANI_DEGISTIREN = (*EKRAN, "onay_ver", "uygulama_ac", "pencere_kapat", "site_ac", "dosya_ac")
 _KOOR = {"x": {"type": "integer", "description": "0-1000, soldan sağa"}, "y": {"type": "integer", "description": "0-1000, yukarıdan aşağı"}}
 _DOSYA = {
     "ad": {"type": "string", "description": "Dosya adından kelimeler, eksiz: elektrik fatura"},
@@ -145,6 +145,9 @@ TANIMLAR = types.Tool(function_declarations=[
            {"birim": {"type": "string", "description": "Üç harfli kod: USD, EUR, GBP..."}}, ("birim",)),
     _tanim("saat", "Şu anki tarih, gün ve saat. Saat veya tarih sorulunca çağır.", {}),
     _tanim("uygulama_ac", "Bilgisayarda yüklü bir uygulamayı açar.", {"ad": {"type": "string", "description": "Uygulamanın kullanıcının söylediği adı, eksiz: Hesap Makinesi, Not Defteri, Chrome"}}, ("ad",)),
+    _tanim("pencere_kapat", "Açık bir pencereyi veya uygulamayı kapatır; PowerShell ve sistem araçları dahil her pencerede çalışır. YALNIZCA kullanıcı kapatmanı isteyince ('kapat', 'kapatır mısın', 'çık') çağır, o zaman ekranı açma. Bir pencereye yazman, orada bir şey yapman istenirse veya sözü tam anlamadıysan ASLA çağırma: içindeki iş kaybolur.",
+           {"ad": {"type": "string", "description": "Uygulamanın veya pencerenin adı, eksiz: Chrome, PowerShell. 'Bu pencereyi kapat' denirse boş bırak: en öndeki kapanır"},
+            "no": {"type": "integer", "description": "Yalnızca önceki yanıtta seçenekler geldiyse, seçilenin numarası"}, "hepsi": {"type": "boolean", "description": "Yalnızca kullanıcı hepsini istediyse true. ad boşsa bütün pencereler"}}),
     _tanim("site_ac", "Tarayıcıda bir web sitesi açar. YouTube, Gmail, Instagram, WhatsApp gibi hizmetler için de bunu kullan.",
            {"adres": {"type": "string", "description": "Tam adres. Sitede arama istenirse arama sayfasının adresi: https://www.youtube.com/results?search_query=..."}}, ("adres",)),
     _tanim("bilgisayar_sesi", "Bilgisayarın hoparlör düzeyi. 'Sesi kıs', 'sesi aç', 'sesi yüzde 30 yap' gibi isteklerde çağır.",
@@ -183,7 +186,7 @@ TANIMLAR = types.Tool(function_declarations=[
 ])  # fmt: skip
 YAPARKEN = {
     "hava_durumu": "Hava durumuna bakıyorum", "internette_ara": "İnternette arıyorum", "doviz_kuru": "Kura bakıyorum", "saat": "Saate bakıyorum",
-    "uygulama_ac": "Uygulamayı açıyorum", "site_ac": "Siteyi açıyorum", "bilgisayar_sesi": "Sesi ayarlıyorum", "hatirlatici_kur": "Hatırlatıcıyı kuruyorum",
+    "uygulama_ac": "Uygulamayı açıyorum", "pencere_kapat": "Pencereyi kapatıyorum", "site_ac": "Siteyi açıyorum", "bilgisayar_sesi": "Sesi ayarlıyorum", "hatirlatici_kur": "Hatırlatıcıyı kuruyorum",
     "hatirlatici_listele": "Hatırlatıcılara bakıyorum", "hatirlatici_sil": "Hatırlatıcıyı siliyorum", "asistan_ayari": "Ayarımı değiştiriyorum",
     "aklinda_tut": "Aklıma yazıyorum", "unut": "Hafızama bakıyorum", "dosya_bul": "Dosyalara bakıyorum", "dosya_ac": "Dosyayı açıyorum", "dosya_sil": "Onayınızı bekliyorum",
     "onay_ver": "Onayı kontrol ediyorum", "onay_iptal": "Vazgeçiyorum", "mesaj_hazirla": "Mesajı hazırlıyorum",
@@ -213,6 +216,7 @@ class Ortam:
     pencere: PencereYok = field(default_factory=PencereYok)
     ekran: EkranYok = field(default_factory=EkranYok)
     ekran_izni: bool = False  # kullanıcı penceredeki ayardan verir
+    onceki_soz: str = ""  # bu turdan önce söylediği son söz
 
 
 def _no(deger: object) -> int | None:
@@ -273,6 +277,13 @@ async def calistir(ad: str, g: dict, o: Ortam) -> dict:
                     return {"saat": f"{s:%H:%M}", "tarih": f"{s:%d.%m.%Y}", "gun": GUNLER[s.weekday()]}
                 case "uygulama_ac" if metin("ad"):
                     return await asyncio.to_thread(bilgisayar.uygulama_ac, metin("ad", 80))
+                case "pencere_kapat":
+                    if g.get("no") is not None and _no(g["no"]) is None:
+                        return {"hata": "Pencere numarası geçersiz. Pencereyi adıyla kapat."}
+                    if g.get("no") is None and not kapat_dendi_mi(await o.son_soz(), o.onceki_soz, g.get("hepsi") is True):
+                        return {"hata": "Kullanıcının sözünde 'kapat' duyulmadı, hiçbir pencere kapatılmadı. Başka bir şey istediyse onu yap veya yapamadığını söyle; kapatmak istiyorsa 'kapat' demesini iste."}
+                    h = await asyncio.to_thread(bilgisayar.pencere_kapat, metin("ad", 80), _no(g.get("no")), g.get("hepsi") is True, o.pencere.bizim)
+                    return o.onay.iste(h["ozet"], h["dugme"], h["yap"], o.tur) if "yap" in h else h
                 case "site_ac" if metin("adres"):
                     return bilgisayar.site_ac(metin("adres", 500))
                 case "bilgisayar_sesi":

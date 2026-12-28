@@ -156,11 +156,11 @@ class Guc:
         return self.ekran_sayisi() > 0
 
     def perde(self) -> bool:
-        from ekran import _program
+        from bilgisayar import program
 
         pid = w.DWORD()
         self.u.GetWindowThreadProcessId(self.u.GetForegroundWindow(), ctypes.byref(pid))
-        return _program(pid.value) == "lockapp.exe"
+        return program(pid.value) == "lockapp.exe"
 
     def _surucu(self) -> str:
         c, n = ctypes.WinDLL("cfgmgr32"), w.ULONG()

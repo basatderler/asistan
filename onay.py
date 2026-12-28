@@ -10,12 +10,20 @@ from bilgisayar import sade
 
 SURE = 120  # saniye
 EN_COK_TUR = 3  # sonra gelen 'evet' başka bir soruya olabilir
-_EVET = re.compile(r"(evet ?){1,2}( ?(sil|silebilirsin|unut|gonder|gonderebilirsin|bas|yap|eminim|lutfen|onayliyorum|efendim))*|onayliyorum( evet)?")
+_EVET = re.compile(r"(evet ?){1,2}( ?(sil|silebilirsin|kapat|kapatabilirsin|unut|gonder|gonderebilirsin|bas|yap|eminim|lutfen|onayliyorum|efendim))*|onayliyorum( evet)?")
 
 
 def evet_mi(soz: str) -> bool:
     """Bütün cümle net bir onay mı? 'Evet ama önce...' veya 'tamam' onay değildir."""
     return bool(_EVET.fullmatch(sade(soz)))
+
+
+_KAPAT = re.compile(r"\b(kapat(?!(ma|mayin|madan)\b)\w*|kapa|kapan(sin|abilir)|cik|cikis|cikar misin|sonlandir\w*)\b")
+
+
+def kapat_dendi_mi(soz: str, onceki: str = "", hepsi: bool = False) -> bool:
+    """Model "Chrome'u küçült" gibi sözleri kapatma sanabiliyor. Süren işte söz boştur, "hangisi?" sorusuna "hepsi" denir: o zaman önceki söze bakılır."""
+    return bool(_KAPAT.search(sade(soz)) or (hepsi or not soz.strip()) and _KAPAT.search(sade(onceki)))
 
 
 class Onay:

@@ -12,6 +12,7 @@ Türkçe sesli asistan. Ekranın üstündeki dinamik adada (WinRust) yaşar, Gem
   - Durdurmak için "dur" de veya iki kez Esc'e bas. "Dur" bu bilgisayarda çevrimdışı da dinlenir. Fareyi veya klavyeyi kullanırsan bekler, bırakınca sürdürür.
   - Gönder, Sil, Öde, Paylaş gibi düğmelere ve mesaj kutusunda Enter'a basmadan önce "evet" demeni bekler. Şifre kutusuna, komut satırına ve kendi penceresine dokunmaz.
   - Ekran görüntüleri Gemini'ye gider, bu bilgisayara kaydedilmez. Ücretsiz anahtarda Google bunları ürünlerini geliştirmek için kullanabilir ve görevliler görebilir: o sırada özel bir şey açık olmasın.
+- **Pencere kapat:** "PowerShell'i kapat", "bu pencereyi kapat". Ekran izni gerekmez, komut satırı dahil her pencerede çalışır ve X'e basmakla aynıdır: kaydedilmemiş iş varsa program yine sorar. Birden çok pencere uyarsa veya bir tarayıcı sekmesinin adı söylenirse önce sorar, "bütün pencereleri kapat" için "evet" bekler.
 - **Telefondan kullan:** Android uygulaması `android/` klasöründe. Telefon bilgisayara yalnızca Tailscale üzerinden ulaşır, internete kapı açılmaz.
   1. Telefonda ve bilgisayarda Tailscale aynı hesapla açık olsun.
   2. Bilgisayardaki pencerede **Telefon bağla**, sonra **Kod al**. Kod 5 dakika ve tek kullanım geçerlidir.
