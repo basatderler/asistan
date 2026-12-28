@@ -43,8 +43,9 @@ Type: filesandordirs; Name: "{app}\_internal"
 Source: "..\dist\Asistan\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Asistan"; Filename: "{app}\Asistan.exe"
-Name: "{autodesktop}\Asistan"; Filename: "{app}\Asistan.exe"; Tasks: masaustu
+; AppUserModelID webpencere.py içindeki KIMLIK ile aynı: görev çubuğu pencereyi bu kısayolla eşler
+Name: "{autoprograms}\Asistan"; Filename: "{app}\Asistan.exe"; AppUserModelID: "basatderler.Asistan"
+Name: "{autodesktop}\Asistan"; Filename: "{app}\Asistan.exe"; AppUserModelID: "basatderler.Asistan"; Tasks: masaustu
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Asistan"; ValueData: """{app}\Asistan.exe"" --kucuk"; Flags: uninsdeletevalue; Tasks: baslangic

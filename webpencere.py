@@ -4,11 +4,15 @@ WebView2 Windows ile gelir, kullanıcının hangi tarayıcıyı kurduğu fark et
 Kullanım: webpencere.py <adres> <profil klasörü>
 """
 
+import ctypes
 import sys
+from pathlib import Path
 
 import webview
 
 BASLIK = "Asistan"
+SIMGE = Path(__file__).with_name("web") / "simge.ico"
+KIMLIK = "basatderler.Asistan"  # görev çubuğu pencereyi Python'a değil Asistan'a ait saysın; kurulum.iss ile aynı
 ZEMIN = "#101214"  # sayfanın zemini: açılırken beyaz yanıp sönmesin
 
 
@@ -30,9 +34,10 @@ def hazirla(pencere: webview.Window, adres: str) -> None:
 
 def main() -> None:
     adres, profil = sys.argv[-2:]
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(KIMLIK)
     pencere = webview.create_window(BASLIK, adres, width=460, height=760, min_size=(360, 480), hidden=True, background_color=ZEMIN, text_select=True)
     pencere.events.before_show += lambda: hazirla(pencere, adres)
-    webview.start(gui="edgechromium", private_mode=False, storage_path=profil)
+    webview.start(gui="edgechromium", private_mode=False, storage_path=profil, icon=str(SIMGE))
 
 
 if __name__ == "__main__":

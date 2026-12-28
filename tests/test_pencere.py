@@ -196,6 +196,26 @@ async def test_uyanma_ve_uyku(ac, sayfa, ayri_dizin, tmp_path, monkeypatch):
     await expect(durum).to_have_text("Mikrofon kapalı")
 
 
+async def test_butun_secenekler_acikken_sohbete_yer_kalir(ac, sayfa, ayri_dizin):
+    ayri_dizin[sunucu.KASA] = IYI
+    sunucu.ayar_yaz({"uyandirma": "acik", "ekran": "acik"})
+    (sunucu.DIZIN / "hatirlatici.json").write_text(json.dumps([{"no": 1, "metin": "Uyan", "zaman": "2099-01-01T07:00:00", "alarm": True, "caliyor": False}]), encoding="utf-8")
+    adres = await ac(SahteGemini(), uyandirici=lambda: type("K", (), {"dinle": lambda self, p: None})())
+    boy = lambda: sayfa.locator("#konusma").evaluate("e => e.clientHeight")  # noqa: E731
+    await sayfa.set_viewport_size({"width": 444, "height": 720})  # 460x760 pencerenin içi
+    await sayfa.goto(adres)
+    await expect(sayfa.locator("#durum")).to_have_text("“Asistan” demenizi bekliyorum")
+    await expect(sayfa.locator("#siradaki")).to_be_visible()
+    assert await boy() >= 270
+    await sayfa.click("#uyantest")
+    await expect(sayfa.locator("#sinav")).to_be_visible()
+    assert await boy() >= 110
+    assert await sayfa.evaluate("document.documentElement.scrollHeight <= innerHeight")  # gereksiz kaydırma çubuğu çıkmasın
+    await sayfa.click("#bitir")
+    await sayfa.set_viewport_size({"width": 344, "height": 440})  # izin verilen en küçük pencere
+    assert await boy() >= 150
+
+
 async def test_iki_pencere_mikrofon_icin_kavga_etmez(ac, sayfa, ayri_dizin):
     ayri_dizin[sunucu.KASA] = IYI
     sunucu.ayar_yaz({"uyandirma": "acik"})
