@@ -18,7 +18,9 @@ Türkçe sesli asistan. Ekranın üstündeki dinamik adada (WinRust) yaşar, Gem
   3. Telefondaki uygulamada adresi ve kodu gir.
   - Yazarak veya konuşarak iste. Ekran kullanılırken görüntü telefona gelir; basılacak yer basmadan önce işaretlenir, onay düğmeleri de telefonda çıkar. **Durdur** hemen durdurur.
   - Aynı anda tek yer dinler: telefon bağlanınca bilgisayardaki pencere bırakır, düğmesine basınca geri alır.
-  - Telefon kaybolursa **Telefon bağla** penceresinden kaldır. Bilgisayar kilitliyken ekran kullanılamaz, konuşma çalışır.
+  - Telefon kaybolursa **Telefon bağla** penceresinden kaldır.
+  - Ekran uyumuşsa veya dizüstünün kapağı kapalıysa Asistan ekranı uyandırır; etkin ekran yoksa RustDesk'in kurduğu sanal ekranı takar, iş bitip telefon ayrılınca çıkarır. Telefon bağlıyken (ekran izni açıksa) bilgisayar uyumaz ve kendiliğinden kilitlenmez.
+  - Windows gerçekten kilitlenmişse (parola istiyorsa) ekran kullanılamaz, konuşma çalışır. Kilidi RustDesk ile açıp devam edebilirsin.
 - **Tamamen kapat:** Penceredeki **Tamamen kapat** düğmesi. Yeniden açılana kadar hatırlatıcılar da çalmaz.
 
 | Dosya | İşi |
@@ -32,6 +34,7 @@ Türkçe sesli asistan. Ekranın üstündeki dinamik adada (WinRust) yaşar, Gem
 | `onay.py` | Silmeden önce onay: kararı model değil, kullanıcının sözü veya düğme verir |
 | `ekran.py` | Ekranı görme, fare, klavye; basmadan önce Windows'a orada ne olduğunu sorar |
 | `telefon.py` | Telefon eşleştirme (kod, anahtar), Tailscale kapısı |
+| `hazirlik.py` | Ekranı görülebilir hale getirme: uyandırma, sanal ekran, parola istemeyen kilit perdesi |
 | `uyandirma.py` | "Asistan" sözünü ve ekran kullanılırken "dur"u çevrimdışı tanır (Vosk) |
 | `ada.py` | Dinamik adadaki renkler, nokta ve cevap baloncuğu. WinRust'ı değiştirmez, üstüne kendi saydam pencerelerini çizer |
 | `pencere.py` | Chrome penceresini görünmez tutar, gösterir, kapatılırsa yeniden açar |

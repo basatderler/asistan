@@ -20,6 +20,7 @@ from dataclasses import dataclass
 
 from bilgisayar import sade
 from hafiza import numara_gizli_mi
+from hazirlik import Guc, Hazirlik
 
 log = logging.getLogger("asistan")
 
@@ -129,6 +130,7 @@ class EkranYok:
 
     acik = False
     durdu = ""
+    havuz = None
 
     def ac(self) -> dict:
         return {"hata": "Bu bilgisayarda ekran kullanılamıyor."}
@@ -138,6 +140,8 @@ class EkranYok:
     def vazgec(self) -> None: ...
 
     def yeni_istek(self) -> None: ...
+
+    def telefonda(self, bagli: bool) -> None: ...
 
     def kilitli(self) -> bool:
         return False
@@ -150,6 +154,8 @@ class Ekran(EkranYok):
         self.aygit, self.bizim, self.gizle = aygit, bizim, gizle
         self.durunca: Callable[[str], None] = lambda neden: None  # kullanıcı Esc ile durdurunca
         self.acik, self.durdu, self.birak = False, "", False
+        self.kapanis = 0  # her kapat çağrısında artar: ekran hazırlanırken durdurulursa açılmasın
+        self.telefon = False  # telefon bağlı: sanal ekranı ve uyanıklığı o bırakır
         self.adim, self.son_is, self.son_el = 0, 0.0, 0.0
         self.son_kare, self.son_tiklar = 0, []  # modelin gördüğü son görüntünün özeti; o görüntüdeyken basılan yerler
         self.esc_bizden = 0.0  # Esc'e en son biz bastık
@@ -165,9 +171,22 @@ class Ekran(EkranYok):
         """Telefona giden görüntü: modele gidenden daha sıkışık. `yayin` iş parçacığında çalışır."""
         return self.aygit.goruntu(60)
 
+    def telefonda(self, bagli: bool) -> None:
+        """Telefon bağlı ve ekran izni açık oldukça birkaç saniyede bir çağrılır, ayrılınca bir kez False ile."""
+        self.telefon = bagli
+        self.aygit.uyanik(bagli)
+        if not bagli and not self.acik:
+            self.aygit.ekrani_birak()
+
     def ac(self) -> dict:
-        if self.aygit.kilitli():
-            return {"hata": "Bilgisayar kilitli, ekran görülemiyor. Kullanıcı kilidi açınca yeniden istesin."}
+        """Ekranı uyandırmak birkaç saniye sürebilir: olay döngüsünden değil `havuz`dan çağrılır."""
+        no = self.kapanis
+        if neden := self.aygit.hazirla():
+            return {"hata": neden}
+        if no != self.kapanis:
+            if not self.telefon and not self.acik:
+                self.aygit.ekrani_birak()
+            return {"hata": "Bu arada durduruldu, ekran açılmadı. Kullanıcı yeniden istemeden açma."}
         self.son_is = time.monotonic()
         if not self.acik:
             self.acik, self.durdu, self.adim, self.son_el = True, "", 0, 0.0
@@ -177,6 +196,7 @@ class Ekran(EkranYok):
         return {"ekran": "açık", "not": "Görüntü hemen ardından geliyor. Onu görmeden işlem yapma."}
 
     def kapat(self, neden: str = "") -> None:
+        self.kapanis += 1
         if self.acik:
             self.acik, self.durdu = False, neden
 
@@ -209,16 +229,21 @@ class Ekran(EkranYok):
                         kilit_bak = simdi + 0.5
                         if a.kilitli():
                             self.kapat("Bilgisayar kilitlendiği için ekran kapandı.")
+                        else:
+                            a.ekran_gitti_mi()
                     if simdi - self.son_is > BOSTA_SN:
                         self.kapat("Uzun süre işlem olmadığı için ekran kapandı.")
                     time.sleep(0.02)
         except Exception:  # gözcüsüz çalışma: durdurulamayan bir el olmasın
             log.exception("Ekran gözcüsü durdu")
             self.kapat("Bir sorun oldu, ekran kapatıldı.")
+        if not self.telefon and not self.acik:
+            a.ekrani_birak()
 
     # Aşağıdakilerin hepsi havuzun tek iş parçacığında çalışır
 
     def goruntu(self) -> bytes:
+        self.aygit.ekran_gitti_mi(bekle=True)
         kare = self.aygit.goruntu()
         self.son_kare = hash(kare)
         return kare
@@ -458,9 +483,15 @@ class Windows:
         u.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         u.SendInput.argtypes = [w.UINT, ctypes.c_void_p, ctypes.c_int]
         g.BitBlt.argtypes = [ctypes.c_void_p, *[ctypes.c_int] * 4, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, w.DWORD]
+        g.CreateCompatibleBitmap.argtypes, g.CreateCompatibleBitmap.restype = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int], ctypes.c_void_p
+        g.SetStretchBltMode.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        g.StretchBlt.argtypes = [ctypes.c_void_p, *[ctypes.c_int] * 4, ctypes.c_void_p, *[ctypes.c_int] * 4, w.DWORD]
+        g.GetPixel.argtypes, g.GetPixel.restype = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int], w.DWORD
         self.uia = self.gezgin = self.nokta = None
         self.basili = False
         self.bizden, self.gorulen = 0, None  # bizim ürettiğimiz ve gözcünün gördüğü son girdinin anı
+        self.hazirlik = Hazirlik(Guc(self))
+        self.hazirla, self.uyanik, self.ekrani_birak, self.ekran_gitti_mi = self.hazirlik.hazirla, self.hazirlik.tut, self.hazirlik.cikar, self.hazirlik.yenile
 
     def baslat(self) -> None:
         import comtypes.client
@@ -490,6 +521,22 @@ class Windows:
             return n.value >= 20 and p[4] == 0  # SessionFlags: 0 kilitli, 1 açık
         finally:
             t.WTSFreeMemory(p)
+
+    def tek_renk(self) -> bool:
+        """Görüntü boş mu? Ekran yoksa veya kilit perdesi inmişse Windows hata vermez, simsiyah kare verir."""
+        en, boy, u, g = *self.boyut(), self.u, self.g
+        ekran = u.GetDC(None)
+        dc, bmp = g.CreateCompatibleDC(ekran), g.CreateCompatibleBitmap(ekran, 64, 36)
+        eski = g.SelectObject(dc, bmp)
+        try:
+            g.SetStretchBltMode(dc, 4)  # HALFTONE: her nokta altındaki alanın ortalaması
+            g.StretchBlt(dc, 0, 0, 64, 36, ekran, 0, 0, en, boy, 0x00CC0020)
+            return len({g.GetPixel(dc, x, y) for y in range(36) for x in range(64)}) < 2
+        finally:
+            g.SelectObject(dc, eski)
+            g.DeleteObject(bmp)
+            g.DeleteDC(dc)
+            u.ReleaseDC(None, ekran)
 
     def goruntu(self, kalite: int = 80) -> bytes:
         """Birincil ekranın JPEG'i. Diske yazılmaz."""

@@ -7,6 +7,7 @@ import time
 
 import araclar
 import ekran
+import hazirlik
 import pytest
 import sunucu
 from conftest import BITTI, SahteGemini, arac, duyulan, icerik, soylenen
@@ -24,7 +25,8 @@ class SahteAygit:
     def __init__(self, yerler=None, odakta=Nesne("Belge", KUTU, pencere=1)):
         self.yerler, self.odakta, self.olan = yerler or {}, odakta, []
         self.yer, self.el, self.esc, self.basili, self.kilit = (0, 0), False, False, False, False
-        self.her_adimda = lambda: None
+        self.her_adimda = self.hazirlaniyor = lambda: None
+        self.uyanik_mi, self.birakilan = False, 0
 
     def baslat(self): ...
 
@@ -75,6 +77,18 @@ class SahteAygit:
 
     def kilitli(self):
         return self.kilit
+
+    def hazirla(self):
+        self.hazirlaniyor()
+        return hazirlik.KILITLI if self.kilit else ""
+
+    def uyanik(self, acik):
+        self.uyanik_mi = acik
+
+    def ekrani_birak(self):
+        self.birakilan += 1
+
+    def ekran_gitti_mi(self, bekle=False): ...
 
     def esc_basili(self):
         return self.esc
@@ -235,6 +249,32 @@ def test_kilitliyken_ekran_acilmaz():
     a.kilit = True
     bekle(lambda: not e.acik)
     assert "kilit" in e.durdu and "kilitli" in e.ac()["hata"] and not e.acik
+
+
+def test_ekran_hazirlanirken_durdurulursa_acilmaz():
+    a = SahteAygit()
+    e = Ekran(a)
+    a.hazirlaniyor = lambda: e.kapat("Kullanıcı durdurdu.")
+    assert "durduruldu" in e.ac()["hata"] and not e.acik and a.birakilan == 1
+    a.hazirlaniyor = lambda: None
+    assert "ekran" in e.ac() and e.acik
+    e.kapat()
+
+
+def test_sanal_ekrani_telefon_ayrilinca_birakir():
+    a = SahteAygit()
+    e = Ekran(a)
+    e.telefonda(True)
+    e.ac()
+    e.kapat()
+    e.gozcu.join(3)
+    assert a.uyanik_mi and a.birakilan == 0  # telefon bağlıyken her işte takılıp çıkarılmaz
+    e.telefonda(False)
+    assert not a.uyanik_mi and a.birakilan == 1
+    e.ac()  # bilgisayar başından: iş bitince bırakılır
+    e.kapat()
+    e.gozcu.join(3)
+    assert a.birakilan == 2
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows gerekir")

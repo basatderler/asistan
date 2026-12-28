@@ -777,12 +777,18 @@ class TelefonKoprusu(Kopru):
     async def kilidi_izle(self, kilitli: bool) -> None:
         while True:
             await asyncio.sleep(KILIT_ARA_SN)
+            await self.uyanik_tut()
             if (yeni := await asyncio.to_thread(self.app["ekran"].kilitli)) != kilitli:
                 kilitli = yeni
                 await self.bildir(tur="kilit", kilitli=kilitli)
 
+    async def uyanik_tut(self) -> None:
+        """Ekran izni açıksa bilgisayar telefon bağlıyken uyumaz: uyursa kilitlenir, uzaktan da açılamaz."""
+        await asyncio.to_thread(self.app["ekran"].telefonda, ayar_oku()["ekran"] == "acik")
+
     async def baglan(self, ad: str) -> None:
         """Telefon bağlı kaldığı sürece sürer."""
+        self.yan_is(self.uyanik_tut())
         ayar = ayar_oku()
         kilitli = await asyncio.to_thread(self.app["ekran"].kilitli)
         await self.bildir(tur="merhaba", surum=1, bilgisayar=socket.gethostname(), telefon=ad, ayar={"ekran": ayar["ekran"]}, anahtar=bool(anahtar_oku()), kilitli=kilitli, onay=self.app["onay"].goster())
@@ -795,6 +801,7 @@ class TelefonKoprusu(Kopru):
             for i in isler:
                 i.cancel()
             await asyncio.gather(*isler, return_exceptions=True)
+            await asyncio.shield(asyncio.to_thread(self.app["ekran"].telefonda, False))
 
     def yan_bitti(self, is_: asyncio.Task) -> None:
         """Görüntü yayını durduysa kullanıcı ne yapıldığını göremez: ekran da kapanır."""

@@ -232,7 +232,7 @@ async def ekranda(ad: str, g: dict, o: Ortam) -> dict:
         e.kapat()
         return {"hata": "Ekranı kullanma izni kapalı. Kullanıcıya bunu penceredeki “Ekranımı görüp kullanabilsin” seçeneğinden açabileceğini söyle. İzni sen açamazsın."}
     if ad == "ekran_ac":
-        return e.ac()
+        return await asyncio.wrap_future(e.havuz.submit(e.ac)) if e.havuz else e.ac()
     if not e.acik:
         return {"hata": e.durdu or "Ekran kapalı. Önce ekran_ac aracını çağır."}
     x, y, x2, y2 = (_sayi(g.get(k)) for k in ("x", "y", "x2", "y2"))

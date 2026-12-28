@@ -358,6 +358,8 @@ async def test_kaydirmanin_yonu_ve_kilit_telefona_gider(ac, http, monkeypatch, h
         await bekle_ki(lambda: t.son("kilit") == {"tur": "kilit", "kilitli": True})
         a.kilit = False
         await bekle_ki(lambda: t.son("kilit") == {"tur": "kilit", "kilitli": False})
+        assert a.uyanik_mi  # telefon bağlı ve ekran izni açık: bilgisayar uyumaz, kendiliğinden kilitlenmez
+    await bekle_ki(lambda: not a.uyanik_mi and a.birakilan)
 
 
 @pytest.mark.parametrize("kabul", [True, False])
