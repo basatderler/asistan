@@ -6,7 +6,7 @@ Windows için Türkçe sesli asistan. Gemini Live ile konuşur; uygulama ve dosy
 
 **[Son sürümü indir](https://github.com/basatderler/asistan/releases/latest)**
 
-https://github.com/user-attachments/assets/0e25c161-0081-40d5-a16e-ee265cff97f6
+https://github.com/user-attachments/assets/2996cf17-19bb-4d69-b1a3-c3d2604beec5
 
 41 saniyelik tanıtım. Oynatıcı sessiz başlar, sesini hoparlör simgesinden aç. Görüntüdeki masaüstü, kişiler ve iletiler uydurmadır.
 
