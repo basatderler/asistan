@@ -1,0 +1,269 @@
+"""Pencereyi gerçek Chrome'da, sahte mikrofonla dener."""
+
+import asyncio
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+import dosyalar
+import pencere
+import sunucu
+from ada import AdaYok
+from conftest import BITTI, IYI, SahteGemini, arac, duyulan, icerik, ses, soylenen
+from pencere import PencereYok
+from playwright.async_api import async_playwright, expect
+
+ASIL_AC = pencere.Pencere._ac  # conftest testlerde kapatıyor
+JS = (Path(sunucu.__file__).parent / "web" / "uygulama.js").read_text(encoding="utf-8")
+CUMLELER = re.findall(r"'([^']+)'", JS.split("const CUMLELER = [")[1].split("];")[0])
+
+
+@pytest.fixture
+async def sayfa():
+    async with async_playwright() as p:
+        t = await p.chromium.launch(channel="chrome", args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required"])
+        s = await t.new_page(viewport={"width": 460, "height": 760})
+        s.set_default_timeout(8000)
+        s.hatalar = []
+        s.on("pageerror", lambda e: s.hatalar.append(str(e)))
+        s.on("console", lambda m: s.hatalar.append(m.text) if m.type == "error" and "400" not in m.text else None)
+        yield s
+        await t.close()
+        assert s.hatalar == []
+
+
+class SahtePencere(PencereYok):
+    def __init__(self):
+        self.olan = []
+
+    def goster(self, kendiliginden=False):
+        self.olan.append("kendiliğinden" if kendiliginden else "göster")
+
+    def birak(self):
+        self.olan.append("bırak")
+
+
+async def test_anahtar_konusma_ve_soz_kesme(ac, sayfa, tmp_path):
+    def tepki(o, n):
+        if n == 10:
+            o.ver(duyulan("Bana masal anlat."), ses(b"\x10\x00" * 24000 * 6), soylenen("Bir varmış bir yokmuş."))
+        elif n == 40:
+            o.ver(icerik(interrupted=True), icerik(**BITTI))
+
+    p = SahtePencere()
+    adres = await ac(SahteGemini(tepki), pencere=p)
+    await sayfa.goto(adres)
+    await expect(sayfa.locator("#anahtarkutu")).to_be_visible()
+    assert "göster" in p.olan  # anahtar elle girilir: görünmez pencere kendini gösterir
+    await sayfa.screenshot(path=tmp_path / "anahtar.png")
+    await sayfa.fill("#anahtar", "& Start.cmd")
+    await sayfa.click("#kaydet")
+    await expect(sayfa.locator("#anahtarhata")).to_contain_text("benzemiyor")
+    await sayfa.fill("#anahtar", IYI)
+    await sayfa.click("#kaydet")
+    await expect(sayfa.locator("#anahtarkutu")).to_be_hidden()
+    await sayfa.click("#dugme")
+    await expect(sayfa.locator("#durum")).to_have_text("Konuşuyorum")
+    await expect(sayfa.locator("#konusma .sen")).to_have_text("Bana masal anlat.")
+    await expect(sayfa.locator("#konusma .asistan")).to_have_text("Bir varmış bir yokmuş.")
+    await sayfa.screenshot(path=tmp_path / "konusma.png")
+    await expect(sayfa.locator("#durum")).to_have_text("Dinliyorum", timeout=3000)  # 6 saniyelik ses yarıda sustu
+    await sayfa.keyboard.press("Space")
+    await expect(sayfa.locator("#durum")).to_have_text("Mikrofon kapalı")
+
+
+async def test_yirmi_cumlelik_test(ac, sayfa, ayri_dizin):
+    ayri_dizin[sunucu.KASA] = IYI
+    assert len(CUMLELER) == 20
+    sirada = iter(CUMLELER)
+
+    def tepki(o, n):
+        if n % 12 == 0 and (c := next(sirada, None)):
+            c = "Bambaşka bir şey" if c == CUMLELER[3] else c.lower()
+            o.ver(duyulan(c), ses(b"\x10\x00" * 2400), soylenen("Tamam efendim."), icerik(**BITTI))
+
+    adres = await ac(SahteGemini(tepki))
+    await sayfa.goto(adres)
+    await sayfa.click("#sinavac")
+    await expect(sayfa.locator("#cumle")).to_have_text(CUMLELER[1], timeout=8000)
+    await expect(sayfa.locator("#konusma")).to_contain_text("20 cümlenin 19 tanesi doğru", timeout=30000)
+    sonuc = json.loads((sunucu.DIZIN / "sinav.json").read_text(encoding="utf-8"))
+    assert (sonuc["dogru"], sonuc["toplam"], sonuc["yanki"]) == (19, 20, 0)
+    assert sonuc["ortancaSure"] is not None and 0 < sonuc["ortancaSure"] < 2
+
+
+async def test_hatirlatma_calar_ve_kapanir(ac, sayfa, ayri_dizin, tmp_path):
+    ayri_dizin[sunucu.KASA] = IYI
+    an = datetime.now().isoformat(timespec="seconds")
+    (sunucu.DIZIN / "hatirlatici.json").write_text(json.dumps([{"no": 1, "metin": "Çayı kapat", "zaman": an, "alarm": True, "caliyor": False}, {"no": 2, "metin": "Uyan", "zaman": "2099-01-01T07:00:00", "alarm": True, "caliyor": False}]), encoding="utf-8")
+    p = SahtePencere()
+    adres = await ac(SahteGemini(), pencere=p)
+    await asyncio.sleep(0.3)
+    assert p.olan == ["kendiliğinden"]  # görünmezken zamanı geldi: gösterilir
+    await sayfa.goto(adres)
+    await expect(sayfa.locator("#hatirlatma")).to_be_visible()
+    await expect(sayfa.locator("#calan")).to_have_text("Çayı kapat")
+    await expect(sayfa.locator("#siradaki")).to_contain_text("01.01.2099 Perşembe 07:00, Uyan")
+    await sayfa.screenshot(path=tmp_path / "alarm.png")
+    await sayfa.click("#ertele")
+    await expect(sayfa.locator("#hatirlatma")).to_be_hidden()
+    await expect(sayfa.locator("#siradaki")).to_contain_text("Çayı kapat (1 tane daha)")
+    await asyncio.sleep(1.2)
+    assert p.olan[1] == "bırak"  # alarm bitti: yeniden gizlenebilir
+    kayit = json.loads((sunucu.DIZIN / "hatirlatici.json").read_text(encoding="utf-8"))
+    assert [(k["no"], k["caliyor"]) for k in kayit] == [(1, False), (2, False)]
+    assert await sayfa.title() == "Asistan"
+
+
+async def test_onay_dugmesi_ve_hafiza(ac, sayfa, ayri_dizin, tmp_path):
+    ayri_dizin[sunucu.KASA] = IYI
+    (sunucu.DIZIN / "hafiza.json").write_text(json.dumps([{"no": 1, "bilgi": "Köpeğinin adı <b>Fındık</b>", "tarih": "x"}, {"no": 2, "bilgi": "Adı Deniz", "tarih": "x"}]), encoding="utf-8")
+    y = dosyalar.klasorler()["İndirilenler"] / "eski fatura.pdf"
+    y.write_text("x")
+
+    def tepki(o, n):
+        if n in (5, 60):
+            o.ver(arac("dosya_bul", f"b{n}", ad="eski"))
+        elif n in (15, 70):
+            o.ver(arac("dosya_sil", f"s{n}", no=1 if n == 15 else 2), soylenen("Silinsin mi?"), icerik(**BITTI))
+
+    g = SahteGemini(tepki)
+    adres = await ac(g)
+    await sayfa.goto(adres)
+    await sayfa.click("#hafizaac")
+    await expect(sayfa.locator("#bilinenler li")).to_have_count(2)
+    await expect(sayfa.locator("#bilinenler li").first).to_contain_text("<b>Fındık</b>")
+    await sayfa.screenshot(path=tmp_path / "hafiza.png")
+    await sayfa.click("#bilinenler li:nth-child(2) button")
+    await expect(sayfa.locator("#bilinenler li")).to_have_count(1)
+    await sayfa.click("#hafizakapat")
+    await sayfa.click("#dugme")
+    await expect(sayfa.locator("#onay")).to_be_visible()
+    await expect(sayfa.locator("#onayozet")).to_contain_text("eski fatura.pdf")
+    await sayfa.screenshot(path=tmp_path / "onay.png")
+    await sayfa.keyboard.press("Enter")  # odak Vazgeç'te: yanlışlıkla basmak silmez
+    await expect(sayfa.locator("#onay")).to_be_hidden()
+    assert y.exists()
+    await expect(sayfa.locator("#onay")).to_be_visible()
+    await sayfa.click("#onayla")
+    await expect(sayfa.locator("#konusma")).to_contain_text("Silindi: eski fatura.pdf")
+    assert not y.exists() and (tmp_path / "cop" / y.name).exists()
+    assert "iptal" in g.dugmeler[0][1][0][1] and "silindi" in g.dugmeler[1][1][0][1]
+
+
+async def test_uyanma_ve_uyku(ac, sayfa, ayri_dizin, tmp_path, monkeypatch):
+    ayri_dizin[sunucu.KASA] = IYI
+    monkeypatch.setattr(sunucu, "UYKU_SN", 1)
+    izin = {"uyan": False}
+
+    class Kulak:
+        def dinle(self, parca):
+            uyan, izin["uyan"] = izin["uyan"], False
+            return parca if uyan else None
+
+    g = SahteGemini(lambda o, n: n == 5 and o.ver(duyulan("Asistan."), ses(b"\x10\x00" * 12000), soylenen("Buyurun efendim."), icerik(**BITTI)))
+    adres = await ac(g, uyandirici=Kulak)
+    durum = sayfa.locator("#durum")
+    await sayfa.goto(adres)
+    await expect(durum).to_have_text("Mikrofon kapalı")  # kullanıcı açmadan sürekli dinlemez
+    await sayfa.check("#uyandirma")
+    await expect(durum).to_have_text("“Asistan” demenizi bekliyorum")
+    await sayfa.screenshot(path=tmp_path / "bekliyor.png")
+    await sayfa.reload()  # ayar hatırlanır
+    await expect(durum).to_have_text("“Asistan” demenizi bekliyorum")
+    assert g.ayarlar == []
+    izin["uyan"] = True
+    await expect(sayfa.locator("#konusma .asistan")).to_have_text("Buyurun efendim.")
+    await expect(durum).to_have_text("“Asistan” demenizi bekliyorum", timeout=12000)  # sessizlikte yeniden uyudu
+    await sayfa.click("#uyantest")
+    for i in range(10):
+        await expect(sayfa.locator("#ilerleme")).to_contain_text(f"Deneme {i + 1} / 10")
+        if i == 4:
+            await sayfa.screenshot(path=tmp_path / "uyantest.png")
+        if i % 5 == 3:
+            await sayfa.click("#atla")
+        else:
+            izin["uyan"] = True
+    await expect(sayfa.locator("#konusma")).to_contain_text("10 denemenin 8 tanesinde duydum")
+    await expect(sayfa.locator("#sinav")).to_be_hidden()
+    assert json.loads((sunucu.DIZIN / "uyandirma.json").read_text(encoding="utf-8"))["duyulan"] == 8 and len(g.ayarlar) == 1
+    await sayfa.click("#dugme")
+    await expect(sayfa.locator("#konusma .asistan")).to_have_count(2)
+    await expect(durum).to_have_text("“Asistan” demenizi bekliyorum", timeout=12000)
+    await sayfa.uncheck("#uyandirma")
+    await expect(durum).to_have_text("Mikrofon kapalı")
+
+
+async def test_iki_pencere_mikrofon_icin_kavga_etmez(ac, sayfa, ayri_dizin):
+    ayri_dizin[sunucu.KASA] = IYI
+    sunucu.ayar_yaz({"uyandirma": "acik"})
+    adres = await ac(SahteGemini(), uyandirici=lambda: type("K", (), {"dinle": lambda self, p: None})())
+    await sayfa.goto(adres)
+    await expect(sayfa.locator("#durum")).to_have_text("“Asistan” demenizi bekliyorum")
+    ikinci = await (await sayfa.context.browser.new_context()).new_page()
+    await ikinci.goto(adres)
+    await expect(ikinci.locator("#durum")).to_have_text("“Asistan” demenizi bekliyorum")
+    await expect(sayfa.locator("#durum")).to_have_text("Mikrofon kapalı")
+    await asyncio.sleep(5)
+    await expect(sayfa.locator("#durum")).to_have_text("Mikrofon kapalı")
+    await expect(ikinci.locator("#durum")).to_have_text("“Asistan” demenizi bekliyorum")
+
+
+async def test_pencere_durumu_adaya_gider(ac, sayfa, ayri_dizin):
+    ayri_dizin[sunucu.KASA] = IYI
+    olan = []
+
+    class Sahte(AdaYok):
+        def durum(self, ad):
+            olan.append(ad)
+
+    g = SahteGemini(lambda o, n: n == 5 and o.ver(duyulan("Selam."), ses(b"\x10\x00" * 6000), soylenen("Selam."), icerik(**BITTI)))
+    await sayfa.goto(await ac(g, ada=Sahte()))
+    await sayfa.click("#dugme")
+    await expect(sayfa.locator("#durum")).to_have_text("Konuşuyorum")
+    await expect(sayfa.locator("#durum")).to_have_text("Dinliyorum")
+    await sayfa.click("#dugme")
+    await expect(sayfa.locator("#durum")).to_have_text("Mikrofon kapalı")
+    await asyncio.sleep(0.3)
+    assert olan == ["dinliyor", "konusuyor", "dinliyor", "kapali"]
+
+
+async def test_gercek_chrome_gizli_calisir_ve_geri_gelir(ac, monkeypatch, tmp_path, ayri_dizin):
+    ayri_dizin[sunucu.KASA] = IYI
+    monkeypatch.setattr(pencere.Pencere, "_ac", ASIL_AC)
+    adres = await ac(SahteGemini())
+    bagli = ac.son["durum"]["pencereler"]
+    p = pencere.Pencere(adres + "/", tmp_path / "chrome", ("--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--mute-audio"))
+    u = p.u
+
+    async def bekle(kosul):
+        async with asyncio.timeout(10):
+            while not kosul():
+                await asyncio.sleep(0.05)
+
+    try:
+        assert not await asyncio.to_thread(p.bak)
+        ilk = p.h
+        await bekle(lambda: bagli)  # görünmezken sayfa çalışıyor
+        assert ilk and not u.IsWindowVisible(ilk)
+        p.goster()
+        r = pencere.w.RECT()
+        assert u.IsWindowVisible(ilk) and u.GetWindowRect(ilk, pencere.ctypes.byref(r)) and r.left >= 0 and r.top >= 0
+        p.goster(kendiliginden=True)
+        p.birak()
+        assert u.IsWindowVisible(ilk)  # kullanıcının açtığı pencereyi alarm gizlemez
+        p.kapat()
+        await bekle(lambda: not u.IsWindow(ilk))
+        assert await asyncio.to_thread(p.bak)  # kapandığını gördü, yenisini açtı
+        assert p.h and p.h != ilk and not u.IsWindowVisible(p.h)
+        await bekle(lambda: bagli)
+        p.goster(kendiliginden=True)
+        assert u.IsWindowVisible(p.h)
+        p.birak()
+        assert not u.IsWindowVisible(p.h)
+        assert pencere.Pencere(adres, tmp_path / "baska")._bul() is None  # başka profilin penceresine dokunmaz
+    finally:
+        p.kapat()
+        await bekle(lambda: not u.IsWindow(p.h))

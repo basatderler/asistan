@@ -1,0 +1,61 @@
+"""Geri dönüşü zor işlerden önce onay. Kararı model vermez: ya kullanıcının kendi sözü ya da düğme."""
+
+from __future__ import annotations
+
+import re
+import time
+from collections.abc import Callable
+
+from bilgisayar import sade
+
+SURE = 120  # saniye
+EN_COK_TUR = 3  # sonra gelen 'evet' başka bir soruya olabilir
+_EVET = re.compile(r"(evet ?){1,2}( ?(sil|silebilirsin|unut|eminim|lutfen|onayliyorum|efendim))*|onayliyorum( evet)?")
+
+
+def evet_mi(soz: str) -> bool:
+    """Bütün cümle net bir onay mı? 'Evet ama önce...' veya 'tamam' onay değildir."""
+    return bool(_EVET.fullmatch(sade(soz)))
+
+
+class Onay:
+    def __init__(self, degisti: Callable[[], None] = lambda: None) -> None:
+        self.degisti, self.bekleyen, self.sayac = degisti, None, 0
+
+    def iste(self, ozet: str, dugme: str, yap: Callable[[], dict], tur: int) -> dict:
+        self.sayac += 1
+        self.bekleyen = {"no": self.sayac, "ozet": ozet, "dugme": dugme, "yap": yap, "tur": tur, "son": time.monotonic() + SURE}
+        self.degisti()
+        return {"yapildi": False, "onay_gerekiyor": ozet, "not": "Henüz yapılmadı. Tam olarak neyin olacağını söyle ve 'evet' demesini iste. Evet derse onay_ver, vazgeçerse onay_iptal aracını çağır."}
+
+    def goster(self) -> dict | None:
+        return {k: self.bekleyen[k] for k in ("no", "ozet", "dugme")} if self.bekleyen else None
+
+    def _al(self) -> dict | None:
+        b, self.bekleyen = self.bekleyen, None
+        if b:
+            self.degisti()
+        return b
+
+    def sozle(self, soz: str, tur: int) -> dict:
+        if not self.bekleyen or time.monotonic() > self.bekleyen["son"] or tur > self.bekleyen["tur"] + EN_COK_TUR:
+            self._al()
+            return {"hata": "Bekleyen bir onay yok, hiçbir şey yapılmadı. Silme isteniyorsa önce dosya_sil veya unut aracını çağır."}
+        if tur <= self.bekleyen["tur"]:
+            return {"hata": "Kullanıcı henüz yanıt vermedi. Önce sor ve yanıtını bekle."}
+        if not evet_mi(soz):
+            return {"hata": "Net bir onay duyulmadı, hiçbir şey yapılmadı. Yalnızca 'evet' demesini veya penceredeki düğmeye basmasını iste."}
+        return self._al()["yap"]()
+
+    def dugmeyle(self, no: int, kabul: bool) -> dict:
+        if not self.bekleyen or self.bekleyen["no"] != no:
+            return {"hata": "Bu onayın süresi dolmuş."}
+        b = self._al()
+        return b["yap"]() if kabul else {"iptal": "Vazgeçildi, hiçbir şey yapılmadı."}
+
+    def iptal(self) -> dict:
+        return {"iptal": "Vazgeçildi, hiçbir şey yapılmadı."} if self._al() else {"hata": "Bekleyen bir onay yok."}
+
+    def suresi_doldu_mu(self) -> None:
+        if self.bekleyen and time.monotonic() > self.bekleyen["son"]:
+            self._al()

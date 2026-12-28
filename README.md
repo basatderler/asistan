@@ -1,0 +1,30 @@
+# Asistan
+
+Türkçe sesli asistan. Ekranın üstündeki dinamik adada (WinRust) yaşar, Gemini Live ile konuşur.
+
+- **Aç:** `Asistan` kısayoluna (veya `Asistan.cmd`) çift tıkla. İlk açılışta Gemini anahtarını pencereye gir. Zaten çalışıyorsa kısayol penceresini gösterir.
+- **Konuş:** Düğmeye, Boşluk'a veya her yerden Ctrl+Alt+Boşluk'a bas.
+- **Adıyla uyandır:** “Asistan” deyince uyan seçeneğini aç, sonra "Asistan, bugün hava nasıl?" de. 15 saniye sessizlikten sonra yeniden adını bekler. Beklerken ses yalnızca bu bilgisayarda dinlenir, Google'a gitmez.
+- **Bilgisayarla birlikte başlar:** Başlangıç klasöründeki `Asistan` kısayolu (`sunucu.py --kucuk`) programı penceresini göstermeden açar. İstemezsen Görev Yöneticisi > Başlangıç uygulamaları'ndan kapat.
+- **Ada:** Soldaki turkuaz nokta "Asistan" denmesini beklediğini gösterir. Dinlerken renkler salınır, duyduğu söz ve cevabı adanın altındaki baloncukta çıkar. Baloncuğa sol tık pencereyi açar, sağ tık baloncuğu kapatır.
+- **Pencere:** "Pencereni aç" de, baloncuğa tıkla veya kısayola bas. Pencereyi kapatınca program durmaz: mikrofon Chrome'da olduğu için yerine görünmez bir pencere açılır. Alarm çalınca pencere kendiliğinden gelir.
+- **Tamamen kapat:** Penceredeki **Tamamen kapat** düğmesi. Yeniden açılana kadar hatırlatıcılar da çalmaz.
+
+| Dosya | İşi |
+|---|---|
+| `sunucu.py` | Pencere ile Gemini arasındaki köprü, ayarlar, kısayol tuşu |
+| `araclar.py` | Araçların tanımları; hava durumu, döviz kuru, arama, saat |
+| `bilgisayar.py` | Uygulama ve site açma, mesaj taslağı, bilgisayarın sesi |
+| `hatirlatici.py` | Hatırlatıcılar ve alarmlar |
+| `hafiza.py` | Kullanıcı hakkında aklında tuttukları |
+| `dosyalar.py` | Dosya bulma, açma, Geri Dönüşüm Kutusu'na taşıma |
+| `onay.py` | Silmeden önce onay: kararı model değil, kullanıcının sözü veya düğme verir |
+| `uyandirma.py` | "Asistan" sözünü çevrimdışı tanır (Vosk) |
+| `ada.py` | Dinamik adadaki renkler, nokta ve cevap baloncuğu. WinRust'ı değiştirmez, üstüne kendi saydam pencerelerini çizer |
+| `pencere.py` | Chrome penceresini görünmez tutar, gösterir, kapatılırsa yeniden açar |
+| `web/` | Pencere: mikrofon, hoparlör, yazılar, alarm sesi, 20 cümlelik test |
+| `tests/` | `uv run pytest` (Chrome gerekir) |
+
+Anahtar Windows Kimlik Bilgileri Yöneticisi'nde (`asistan-gemini`); ayarlar, hatırlatıcılar, hafıza ve konuşma günlüğü `%USERPROFILE%\.asistan` klasöründe durur.
+Model `ASISTAN_MODEL` ortam değişkeniyle değiştirilebilir.
+Uyandırma için [vosk-model-small-tr-0.3](https://alphacephei.com/vosk/models) (Apache 2.0) içeriği `%USERPROFILE%\.asistan\model` klasöründe olmalı. Yoksa yalnızca bu seçenek kapalı kalır.

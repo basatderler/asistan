@@ -1,0 +1,264 @@
+"""Asistanın gerçek işleri. Her araç {"..."} döndürür; olmazsa {"hata": ...} döner, asla uydurmaz."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from email.utils import parsedate_to_datetime
+from xml.etree import ElementTree
+
+import aiohttp
+import bilgisayar
+from ddgs import DDGS
+from dosyalar import Dosyalar
+from google.genai import types
+from hafiza import Hafiza
+from hatirlatici import GUNLER, Hatirlaticilar
+from onay import Onay
+from pencere import PencereYok
+
+log = logging.getLogger("asistan")
+
+HAVA = {
+    0: "açık", 1: "az bulutlu", 2: "parçalı bulutlu", 3: "kapalı", 45: "sisli", 48: "kırağılı sis", 51: "hafif çisenti", 53: "çisenti", 55: "yoğun çisenti",
+    56: "donan çisenti", 57: "donan çisenti", 61: "hafif yağmurlu", 63: "yağmurlu", 65: "kuvvetli yağmurlu", 66: "donan yağmur", 67: "donan yağmur", 71: "hafif kar yağışlı",
+    73: "kar yağışlı", 75: "yoğun kar yağışlı", 77: "kar taneli", 80: "hafif sağanak", 81: "sağanak yağışlı", 82: "şiddetli sağanak", 85: "hafif kar sağanağı", 86: "kar sağanağı",
+    95: "gök gürültülü fırtına", 96: "dolulu fırtına", 99: "dolulu fırtına",
+}  # fmt: skip
+
+
+async def _json(adres: str, **sorgu: object) -> dict:
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6)) as s, s.get(adres, params=sorgu) as r:
+        r.raise_for_status()
+        return await r.json()
+
+
+async def hava_durumu(sehir: str) -> dict:
+    yerler = (await _json("https://geocoding-api.open-meteo.com/v1/search", name=sehir, count=5, language="tr")).get("results") or []
+    if not yerler:
+        return {"hata": f"{sehir} adlı yer bulunamadı."}
+    yer = max(yerler, key=lambda y: y.get("population") or 0)
+    h = await _json(
+        "https://api.open-meteo.com/v1/forecast", latitude=yer["latitude"], longitude=yer["longitude"], timezone="auto", forecast_days=7,
+        current="temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
+        daily="weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+    )  # fmt: skip
+    simdi, g = h["current"], h["daily"]
+    gunler = [
+        {"gun": f"{('bugün', 'yarın')[i] if i < 2 else GUNLER[datetime.fromisoformat(t).weekday()]} ({t})", "hava": HAVA.get(g["weather_code"][i], "bilinmiyor"),
+         "en_dusuk": g["temperature_2m_min"][i], "en_yuksek": g["temperature_2m_max"][i], "yagis_ihtimali_yuzde": g["precipitation_probability_max"][i]}
+        for i, t in enumerate(g["time"])
+    ]  # fmt: skip
+    return {
+        "yer": ", ".join(dict.fromkeys(filter(None, (yer["name"], yer.get("admin1"), yer.get("country"))))),
+        "simdi": {"derece": simdi["temperature_2m"], "hissedilen": simdi["apparent_temperature"], "hava": HAVA.get(simdi["weather_code"], "bilinmiyor"), "ruzgar_km_saat": simdi["wind_speed_10m"]},
+        "gunler": gunler,
+    }
+
+
+async def doviz_kuru(birim: str) -> dict:
+    birim = birim.strip().upper()
+    if not re.fullmatch(r"[A-Z]{3}", birim):
+        return {"hata": "Para birimi anlaşılamadı."}
+    k = await _json(f"https://open.er-api.com/v6/latest/{birim}")
+    if "TRY" not in k.get("rates", {}):
+        return {"hata": f"{birim} için kur bulunamadı."}
+    guncel = datetime.fromtimestamp(k["time_last_update_unix"])
+    # Servis, kaynağın adının gösterilmesini istiyor
+    kaynak = [{"baslik": "Rates By Exchange Rate API", "adres": "https://www.exchangerate-api.com"}]
+    return {"birim": birim, "turk_lirasi": round(k["rates"]["TRY"], 2), "guncelleme": f"{guncel:%d.%m.%Y %H:%M}", "not": "Günde bir güncellenir, anlık değildir.", "sonuclar": kaynak}
+
+
+def _ara(tur: str, sorgu: str) -> list[dict]:
+    return getattr(DDGS(timeout=4), tur)(sorgu, region="tr-tr", max_results=8)
+
+
+async def _haberler(sorgu: str) -> list[dict]:
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=4)) as s, s.get("https://news.google.com/rss/search", params={"q": sorgu, "hl": "tr", "gl": "TR", "ceid": "TR:tr"}) as r:
+        r.raise_for_status()
+        kok = ElementTree.fromstring(await r.text())
+    haberler = [{"title": i.findtext("title", ""), "body": "", "date": parsedate_to_datetime(i.findtext("pubDate")).isoformat(), "url": i.findtext("link", "")} for i in kok.iter("item") if i.findtext("pubDate")]
+    return sorted(haberler[:30], key=lambda h: h["date"], reverse=True)[:10]
+
+
+async def _vikipedi(sorgu: str) -> list[dict]:
+    j = await _json("https://tr.wikipedia.org/w/api.php", action="query", generator="search", gsrsearch=sorgu, gsrlimit=2, prop="extracts", exintro=1, explaintext=1, exsentences=3, format="json")
+    return [{"title": s["title"], "body": s.get("extract", ""), "url": f"https://tr.wikipedia.org/?curid={s['pageid']}"} for s in j.get("query", {}).get("pages", {}).values() if s.get("extract")]
+
+
+async def _dene(is_) -> list[dict]:
+    try:
+        return await is_
+    except Exception as e:
+        log.info("Arama kaynağı yanıt vermedi: %s: %s", type(e).__name__, str(e)[:120])
+        return []
+
+
+async def internette_ara(sorgu: str, haber: bool = False) -> dict:
+    """Arama motorları anahtarsız istekleri ara sıra reddediyor: yedek, beklemeden devreye girer."""
+    if haber:
+        s = await _dene(_haberler(sorgu)) or await _dene(asyncio.to_thread(_ara, "news", sorgu))
+    else:
+        asil = asyncio.create_task(_dene(asyncio.to_thread(_ara, "text", sorgu)))
+        await asyncio.wait({asil}, timeout=1.8)
+        if not (asil.done() and asil.result()):
+            viki, haberler = await asyncio.gather(_dene(_vikipedi(sorgu)), _dene(_haberler(sorgu)))
+            yedek = viki + haberler[:4]
+            if not asil.done() and not yedek:
+                await asil
+            s = (asil.result() if asil.done() else []) or yedek
+        else:
+            s = asil.result()
+    if not s:
+        return {"hata": "Aramada sonuç çıkmadı."}
+    return {"sonuclar": [{"baslik": x["title"][:160], "ozet": x["body"][:400], "tarih": x.get("date", "")[:16], "adres": x.get("href") or x.get("url") or ""} for x in s]}
+
+
+def _tanim(ad: str, aciklama: str, alanlar: dict, zorunlu: tuple = ()) -> types.FunctionDeclaration:
+    # BLOCKING: sonuç gelmeden yanıt uydurmasın
+    sema = {"type": "object", "properties": alanlar, "required": list(zorunlu)} if alanlar else None
+    return types.FunctionDeclaration(name=ad, description=aciklama, parameters_json_schema=sema, behavior=types.Behavior.BLOCKING)
+
+
+_DOSYA = {
+    "ad": {"type": "string", "description": "Dosya adından kelimeler, eksiz: elektrik fatura"},
+    "klasor": {"type": "string", "enum": ["Masaüstü", "Belgeler", "İndirilenler", "Resimler", "Videolar", "Müzik"], "description": "Yalnızca kullanıcı söylediyse"},
+    "uzanti": {"type": "string", "description": "pdf, docx, jpg gibi; söylenmediyse boş"},
+}
+_DOSYA_NO = {"type": "integer", "description": "Yalnızca birden çok dosya bulunduysa, listeden seçilenin numarası"}
+
+TANIMLAR = types.Tool(function_declarations=[
+    _tanim("hava_durumu", "Şu anki hava ve 7 günlük tahmin. Hava, yağmur, kar, sıcaklık sorulunca HER ZAMAN bunu çağır.",
+           {"sehir": {"type": "string", "description": "Şehir veya ilçe adı. Kullanıcı yer söylemediyse boş bırak."}}),
+    _tanim("internette_ara", "İnternette arar. Fiyat, haber, skor, etkinlik, çalışma saati gibi değişen veya emin olmadığın her bilgi için çağır.",
+           {"sorgu": {"type": "string", "description": "Kısa, Türkçe arama sorgusu"}, "haber": {"type": "boolean", "description": "Güncel haber isteniyorsa true"}}, ("sorgu",)),
+    _tanim("doviz_kuru", "Bir para biriminin Türk lirası karşılığı. Dolar, euro, sterlin gibi kurlar sorulunca bunu çağır.",
+           {"birim": {"type": "string", "description": "Üç harfli kod: USD, EUR, GBP..."}}, ("birim",)),
+    _tanim("saat", "Şu anki tarih, gün ve saat. Saat veya tarih sorulunca çağır.", {}),
+    _tanim("uygulama_ac", "Bilgisayarda yüklü bir uygulamayı açar.", {"ad": {"type": "string", "description": "Uygulamanın kullanıcının söylediği adı, eksiz: Hesap Makinesi, Not Defteri, Chrome"}}, ("ad",)),
+    _tanim("site_ac", "Tarayıcıda bir web sitesi açar. YouTube, Gmail, Instagram, WhatsApp gibi hizmetler için de bunu kullan.",
+           {"adres": {"type": "string", "description": "Tam adres. Sitede arama istenirse arama sayfasının adresi: https://www.youtube.com/results?search_query=..."}}, ("adres",)),
+    _tanim("bilgisayar_sesi", "Bilgisayarın hoparlör düzeyi. 'Sesi kıs', 'sesi aç', 'sesi yüzde 30 yap' gibi isteklerde çağır.",
+           {"islem": {"type": "string", "enum": ["ayarla", "artir", "azalt", "sustur", "sesi_ac", "oku"], "description": "sesi_ac: susturmayı kaldırır"},
+            "yuzde": {"type": "number", "description": "ayarla: yeni düzey. artir/azalt: ne kadar değişeceği, söylenmediyse boş bırak"}}, ("islem",)),
+    _tanim("hatirlatici_kur", "Tek seferlik hatırlatıcı veya alarm kurar. Tekrarlayan kuramaz. Saatin sabah mı akşam mı olduğu belirsizse önce sor.",
+           {"metin": {"type": "string", "description": "Neyin hatırlatılacağı, kısa: Çayın altını kapat"}, "alarm": {"type": "boolean", "description": "Uyandırma veya alarm isteniyorsa true"},
+            "dakika_sonra": {"type": "number", "description": "'10 dakika sonra' gibi isteklerde"}, "saat": {"type": "string", "description": "24 saat biçiminde SS:DD, ör. 07:00"},
+            "gun": {"type": "string", "description": "bugün, yarın, gün adı (Cuma) veya YYYY-AA-GG. Söylenmediyse boş bırak"}}, ("metin",)),
+    _tanim("hatirlatici_listele", "Kurulu hatırlatıcı ve alarmları verir.", {}),
+    _tanim("hatirlatici_sil", "Bir hatırlatıcıyı siler veya çalan alarmı susturur.", {"no": {"type": "integer", "description": "hatirlatici_listele'den gelen no. Çalanı susturmak için boş bırak"}}),
+    _tanim("aklinda_tut", "Kullanıcı hakkında kalıcı bir bilgiyi hafızana yazar. 'Aklında tut', 'unutma' denince veya kullanıcı kendisi hakkında kalıcı bir şey söyleyince (adı, yakınları, evcil hayvanı, alışkanlığı, tercihi) çağır. Hatırlatıcı değildir.",
+           {"bilgi": {"type": "string", "description": "Tek cümle, üçüncü kişiyle: Köpeğinin adı Fındık"}, "yerine": {"type": "integer", "description": "Bildiklerinden biri değiştiyse onun numarası"}}, ("bilgi",)),
+    _tanim("unut", "Hafızandaki bir bilgiyi veya hepsini siler.", {"no": {"type": "integer", "description": "Bildiklerin listesindeki numara"}, "hepsi": {"type": "boolean", "description": "Yalnızca her şeyi unutman istenirse true"}}),
+    _tanim("dosya_bul", "Masaüstü, Belgeler, İndirilenler, Resimler, Videolar ve Müzik klasörlerinde dosya arar; en yenisi başta. Yalnızca 'hangi dosya', 'nerede' gibi sorularda çağır.", _DOSYA),
+    _tanim("dosya_ac", "Bir dosyayı adıyla bulup açar. Son dosya istenirse ad'ı boş bırak.", {**_DOSYA, "no": _DOSYA_NO}),
+    _tanim("dosya_sil", "Bir dosyayı adıyla bulur ve silmek için onay başlatır; kendisi silmez. Silme istenince kendin sormadan HEMEN bunu çağır, soruyu bunun sonucundan sonra sor.", {**_DOSYA, "no": _DOSYA_NO}),
+    _tanim("onay_ver", "Bekleyen işlemi yapar. Yalnızca sen sorduktan sonra kullanıcı 'evet' veya 'onaylıyorum' derse çağır.", {}),
+    _tanim("onay_iptal", "Bekleyen işlemden vazgeçer. Kullanıcı hayır, vazgeç, dur derse çağır.", {}),
+    _tanim("mesaj_hazirla", "WhatsApp mesajını veya e-postayı yazılmış halde tarayıcıda açar. Göndermez, Gönder'e kullanıcı basar. Numarayı veya adresi bilmiyorsan sorma, kime alanını boş bırakıp yine çağır: kişiyi kullanıcı açılan sayfada seçer.",
+           {"kanal": {"type": "string", "enum": ["whatsapp", "eposta"]}, "metin": {"type": "string", "description": "Kullanıcının ağzından, gönderilecek tam metin"},
+            "kime": {"type": "string", "description": "Telefon numarası veya e-posta adresi, yalnızca biliyorsan. Asla uydurma; bilmiyorsan boş bırak"}, "konu": {"type": "string", "description": "E-posta konusu"}}, ("kanal", "metin")),
+    _tanim("asistan_ayari", "Senin kendi sesini, konuşma tempoyu kullanıcının kayıtlı şehrini veya 'Asistan' denince uyanma özelliğini değiştirir. 'Yavaş konuş', 'kadın sesiyle konuş', 'adını söyleyince uyanma' gibi isteklerde çağır.",
+           {"ses": {"type": "string", "enum": ["Charon", "Orus", "Puck", "Kore", "Aoede"], "description": "Erkek: Charon tok, Orus net, Puck neşeli. Kadın: Kore net, Aoede sıcak"},
+            "tempo": {"type": "string", "enum": ["canli", "normal", "yavas"]}, "sehir": {"type": "string"}, "uyandirma": {"type": "string", "enum": ["acik", "kapali"], "description": "Uyandırma sözü"}}),
+    _tanim("asistan_penceresi", "Senin kendi pencereni (yazışma, ayarlar, hafıza listesi) gösterir veya gizler: 'pencereni aç', 'ayarlarını göster', 'pencereni kapat'. Gizliyken de çalışırsın. Tamamen kapatılman istenirse pencereyi göster ve en alttaki 'Tamamen kapat' düğmesini söyle.",
+           {"goster": {"type": "boolean", "description": "true gösterir, false gizler"}}, ("goster",)),
+])  # fmt: skip
+YAPARKEN = {
+    "hava_durumu": "Hava durumuna bakıyorum", "internette_ara": "İnternette arıyorum", "doviz_kuru": "Kura bakıyorum", "saat": "Saate bakıyorum",
+    "uygulama_ac": "Uygulamayı açıyorum", "site_ac": "Siteyi açıyorum", "bilgisayar_sesi": "Sesi ayarlıyorum", "hatirlatici_kur": "Hatırlatıcıyı kuruyorum",
+    "hatirlatici_listele": "Hatırlatıcılara bakıyorum", "hatirlatici_sil": "Hatırlatıcıyı siliyorum", "asistan_ayari": "Ayarımı değiştiriyorum",
+    "aklinda_tut": "Aklıma yazıyorum", "unut": "Hafızama bakıyorum", "dosya_bul": "Dosyalara bakıyorum", "dosya_ac": "Dosyayı açıyorum", "dosya_sil": "Onayınızı bekliyorum",
+    "onay_ver": "Onayı kontrol ediyorum", "onay_iptal": "Vazgeçiyorum", "mesaj_hazirla": "Mesajı hazırlıyorum",
+    "asistan_penceresi": "Penceremi ayarlıyorum",
+}  # fmt: skip
+
+
+@dataclass
+class Ortam:
+    """Araçların asistanın kendisinden ihtiyaç duydukları."""
+
+    sehir: str
+    hatirlaticilar: Hatirlaticilar
+    ayar_degistir: Callable[[dict], Awaitable[dict]]
+    hafiza: Hafiza
+    onay: Onay
+    dosyalar: Dosyalar
+    tur: int  # kaçıncı konuşma turu: onay, sorulduğu turda verilemez
+    son_soz: Callable[[], Awaitable[str]]  # kullanıcının bu turda söylediği
+    pencere: PencereYok = field(default_factory=PencereYok)
+
+
+def _no(deger: object) -> int | None:
+    return int(s) if (s := _sayi(deger)) is not None else None
+
+
+def _sayi(deger: object) -> float | None:
+    return float(deger) if isinstance(deger, int | float) and not isinstance(deger, bool) else None
+
+
+async def calistir(ad: str, g: dict, o: Ortam) -> dict:
+    metin = lambda k, sinir=200: str(g.get(k) or "").strip()[:sinir]  # noqa: E731
+    try:
+        async with asyncio.timeout(12):
+            match ad:
+                case "hava_durumu":
+                    return await hava_durumu(metin("sehir", 80) or o.sehir)
+                case "doviz_kuru":
+                    return await doviz_kuru(metin("birim"))
+                case "internette_ara" if metin("sorgu"):
+                    return await internette_ara(metin("sorgu"), g.get("haber") is True)
+                case "saat":
+                    s = datetime.now()
+                    return {"saat": f"{s:%H:%M}", "tarih": f"{s:%d.%m.%Y}", "gun": GUNLER[s.weekday()]}
+                case "uygulama_ac" if metin("ad"):
+                    return await asyncio.to_thread(bilgisayar.uygulama_ac, metin("ad", 80))
+                case "site_ac" if metin("adres"):
+                    return bilgisayar.site_ac(metin("adres", 500))
+                case "bilgisayar_sesi":
+                    return bilgisayar.ses_duzeyi(metin("islem"), _sayi(g.get("yuzde")))
+                case "hatirlatici_kur":
+                    return o.hatirlaticilar.kur(metin("metin"), g.get("alarm") is True, saat=metin("saat"), gun=metin("gun"), dakika_sonra=_sayi(g.get("dakika_sonra")))
+                case "hatirlatici_listele":
+                    return {"kurulu": o.hatirlaticilar.goster()}
+                case "hatirlatici_sil":
+                    return o.hatirlaticilar.sil(_no(g.get("no")))
+                case "asistan_ayari":
+                    return await o.ayar_degistir(g)
+                case "asistan_penceresi":
+                    ac = g.get("goster") is not False
+                    await asyncio.to_thread(o.pencere.goster if ac else o.pencere.gizle)
+                    return {"pencere": "gösterildi" if ac else "gizlendi"}
+                case "aklinda_tut":
+                    return o.hafiza.ekle(metin("bilgi", 300), _no(g.get("yerine")))
+                case "unut" if g.get("hepsi") is True:
+                    if not o.hafiza.liste:
+                        return {"not": "Kayıtlı bir bilgi yok."}
+                    return o.onay.iste(f"Hakkınızda bildiğim {len(o.hafiza.liste)} bilginin hepsi silinecek. Bu geri alınamaz.", "Evet, hepsini unut", o.hafiza.hepsini_sil, o.tur)
+                case "unut":
+                    return o.hafiza.sil(_no(g.get("no")))
+                case "dosya_bul":
+                    return await asyncio.to_thread(o.dosyalar.bul, metin("ad", 100), metin("klasor"), metin("uzanti", 10))
+                case "dosya_ac" | "dosya_sil":
+                    sil = ad == "dosya_sil"
+                    if g.get("no") is not None and _no(g["no"]) is None:
+                        return {"hata": "Dosya numarası geçersiz. Dosyayı adıyla ara."}
+                    no = await asyncio.to_thread(o.dosyalar.sec, _no(g.get("no")), metin("ad", 100), metin("klasor"), metin("uzanti", 10), not sil)
+                    if isinstance(no, dict):
+                        return no
+                    h = await asyncio.to_thread(o.dosyalar.silmeye_hazirla if sil else o.dosyalar.ac, no)
+                    return o.onay.iste(h["ozet"], "Evet, sil", h["yap"], o.tur) if "yap" in h else h
+                case "onay_ver":
+                    return o.onay.sozle(await o.son_soz(), o.tur)
+                case "onay_iptal":
+                    return o.onay.iptal()
+                case "mesaj_hazirla" if metin("metin", 1500):
+                    return bilgisayar.mesaj_hazirla(metin("kanal"), metin("metin", 1500), metin("kime", 100), metin("konu"))
+            return {"hata": "Böyle bir işlem yok veya bilgi eksik."}
+    except Exception as e:
+        log.warning("Araç %s: %s: %s", ad, type(e).__name__, str(e)[:200])
+        return {"hata": "Bu iş yapılamadı. Kullanıcıya bunu söyle, yapmış gibi konuşma ve tahmin yürütme."}
