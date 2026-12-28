@@ -2,6 +2,10 @@
 
 Türkçe sesli asistan. Ekranın üstündeki dinamik adada (WinRust) yaşar, Gemini Live ile konuşur.
 
+https://github.com/user-attachments/assets/0e25c161-0081-40d5-a16e-ee265cff97f6
+
+41 saniyelik tanıtım. Oynatıcı sessiz başlar, sesini hoparlör simgesinden aç. Görüntüdeki masaüstü, kişiler ve iletiler uydurmadır.
+
 - **Aç:** `Asistan` kısayoluna (veya `Asistan.cmd`) çift tıkla. İlk açılışta Gemini anahtarını pencereye gir. Zaten çalışıyorsa kısayol penceresini gösterir.
 - **Konuş:** Düğmeye, Boşluk'a veya her yerden Ctrl+Alt+Boşluk'a bas.
 - **Adıyla uyandır:** “Asistan” deyince uyan seçeneğini aç, sonra "Asistan, bugün hava nasıl?" de. 15 saniye sessizlikten sonra yeniden adını bekler. Beklerken ses yalnızca bu bilgisayarda dinlenir, Google'a gitmez.
