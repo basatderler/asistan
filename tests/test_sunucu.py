@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import time
 from datetime import timedelta
 
@@ -8,6 +9,7 @@ import araclar
 import bilgisayar
 import pytest
 import sunucu
+from aiohttp.test_utils import unused_port
 from conftest import BITTI, IYI, SahteGemini, arac, duyulan, icerik, ses, soylenen
 from google.genai import errors, types
 from pencere import PencereYok
@@ -373,6 +375,27 @@ async def test_pencere_kapaninca_surer_tamamen_kapatinca_durur(ac, http):  # noq
         assert r.status == 200
     await asyncio.wait_for(is_, 2)
     assert olan[-1] == "kapat"
+
+
+async def test_kurulum_acik_olani_kapatip_bitmesini_bekler(monkeypatch, ac):
+    beklenen = []
+    monkeypatch.setattr(sunucu, "bitmesini_bekle", beklenen.append)
+    adres = await ac(SahteGemini())
+    monkeypatch.setattr(sunucu, "KAPI", int(adres.rsplit(":", 1)[1]))
+    await asyncio.to_thread(sunucu.kapat_iste)
+    assert ac.son["cik"].is_set() and beklenen == [os.getpid()]
+    monkeypatch.setattr(sunucu, "KAPI", unused_port())
+    await asyncio.to_thread(sunucu.kapat_iste)  # açık değilse sessizce biter
+    assert len(beklenen) == 1
+
+
+def test_model_kullanicinin_klasorunde_yoksa_programinki_kullanilir(monkeypatch, tmp_path):
+    monkeypatch.setattr(sunucu, "DIZIN", tmp_path / "kullanici")
+    monkeypatch.setattr(sunucu, "KOK", tmp_path / "program")
+    assert sunucu.model_dizini() == tmp_path / "program" / "model" and sunucu.durdurucu_kur() is None
+    (tmp_path / "kullanici" / "model").mkdir(parents=True)
+    (tmp_path / "kullanici" / "model" / "final.mdl").touch()
+    assert sunucu.model_dizini() == tmp_path / "kullanici" / "model"
 
 
 async def test_pencere_sesle_acilir(ortam):

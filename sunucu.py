@@ -963,7 +963,7 @@ async def pencere_goster(istek: web.Request) -> web.Response:
 
 async def tamamen_kapat(istek: web.Request) -> web.Response:
     istek.app["cik"].set()
-    return web.json_response({"tamam": True})
+    return web.json_response({"tamam": True, "pid": os.getpid()})
 
 
 async def hafiza_islem(istek: web.Request) -> web.Response:
@@ -1106,19 +1106,24 @@ async def hatirlatici_bekle(app: web.Application):
     is_.cancel()
 
 
+def model_dizini() -> Path:
+    """Kurulum dosyası modeli programın yanında getirir; kullanıcının kendi koyduğu önceliklidir."""
+    return DIZIN / "model" if uyandirma.var_mi(DIZIN / "model") else KOK / "model"
+
+
 def uyandirici_kur() -> uyandirma.Uyandirma:
-    return uyandirma.Uyandirma(uyandirma.model_yukle(DIZIN / "model"))
+    return uyandirma.Uyandirma(uyandirma.model_yukle(model_dizini()))
 
 
 def durdurucu_kur() -> uyandirma.Durdurma | None:
-    return uyandirma.Durdurma(uyandirma.model_yukle(DIZIN / "model")) if uyandirma.var_mi(DIZIN / "model") else None
+    return uyandirma.Durdurma(uyandirma.model_yukle(model_dizini())) if uyandirma.var_mi(model_dizini()) else None
 
 
 def uygulama(baglan=gemini_baglan, dene=anahtar_dene, kapi: int = KAPI, uyandirici=None, ada: AdaYok | None = None, pencere: PencereYok | None = None, ekran: EkranYok | None = None, durdurucu=None, tailscale=None, telefon_kapisi: int = telefon.KAPI) -> web.Application:
     app = web.Application(middlewares=[yalniz_pencere], client_max_size=64 * 1024)
     app["baglan"], app["anahtar_dene"], app["kapi"], app["ada"] = baglan, dene, kapi, ada or AdaYok()
     app["pencere"], app["cik"], app["ekran"] = pencere or PencereYok(), asyncio.Event(), ekran or EkranYok()
-    app["uyandirici"], app["uyandirma_var"] = uyandirici or uyandirici_kur, lambda: bool(uyandirici) or uyandirma.var_mi(DIZIN / "model")
+    app["uyandirici"], app["uyandirma_var"] = uyandirici or uyandirici_kur, lambda: bool(uyandirici) or uyandirma.var_mi(model_dizini())
     app["durdurucu"] = durdurucu or durdurucu_kur
     app["durum"] = {"tutamac": (None, 0.0), "pencereler": set(), "kisayol": False, "gecmis": deque(maxlen=12)}
 
@@ -1175,12 +1180,34 @@ def kisayolu_dinle(app: web.Application, dongu: asyncio.AbstractEventLoop) -> No
         threading.Thread(target=dinle, daemon=True, name="kisayol").start()
 
 
+def acik_olana(yol: str) -> dict:
+    kok = f"http://127.0.0.1:{KAPI}"
+    with urllib.request.urlopen(urllib.request.Request(kok + yol, b"", {"Origin": kok}), timeout=5) as yanit:
+        return json.load(yanit)
+
+
 def pencere_iste() -> None:
     """Asistan zaten açıkken kısayola yeniden basıldı: açık olan, penceresini göstersin."""
-    kok = f"http://127.0.0.1:{KAPI}"
     if sys.platform == "win32":
         ctypes.windll.user32.AllowSetForegroundWindow(-1)
-    urllib.request.urlopen(urllib.request.Request(kok + "/goster", b"", {"Origin": kok}), timeout=5).close()
+    acik_olana("/goster")
+
+
+def bitmesini_bekle(pid: int, sure_ms: int = 15000) -> None:
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype, k.WaitForSingleObject.argtypes, k.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_uint32], [ctypes.c_void_p]
+    if surec := k.OpenProcess(0x100000, False, pid):  # SYNCHRONIZE
+        k.WaitForSingleObject(surec, sure_ms)
+        k.CloseHandle(surec)
+
+
+def kapat_iste() -> None:
+    """`--kapat`: kurulum programı, dosyaları değiştirmeden veya silmeden önce açık olan Asistan'ı düzgünce kapatır."""
+    try:
+        pid = int(acik_olana("/kapat")["pid"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return  # açık değil
+    bitmesini_bekle(pid)
 
 
 async def pencereyi_koru(app: web.Application) -> None:
@@ -1228,6 +1255,8 @@ async def calistir(kucuk: bool = False) -> None:
 
 
 if __name__ == "__main__":
+    if "--kapat" in sys.argv:
+        sys.exit(kapat_iste())
     DIZIN.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(filename=DIZIN / "sunucu.log", encoding="utf-8", level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("google_genai").setLevel(logging.WARNING)
