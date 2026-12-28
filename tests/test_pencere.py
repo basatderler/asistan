@@ -219,7 +219,7 @@ async def test_pencere_durumu_adaya_gider(ac, sayfa, ayri_dizin):
         def durum(self, ad):
             olan.append(ad)
 
-    g = SahteGemini(lambda o, n: n == 5 and o.ver(duyulan("Selam."), ses(b"\x10\x00" * 6000), soylenen("Selam."), icerik(**BITTI)))
+    g = SahteGemini(lambda o, n: n == 5 and o.ver(duyulan("Selam."), ses(b"\x10\x00" * 36000), soylenen("Selam."), icerik(**BITTI)))
     await sayfa.goto(await ac(g, ada=Sahte()))
     await sayfa.click("#dugme")
     await expect(sayfa.locator("#durum")).to_have_text("Konuşuyorum")

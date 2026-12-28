@@ -490,6 +490,69 @@ $('ekranizin').onclick = async () => {
   $('ekrankutu').close();
 };
 
+// -- telefon ----------------------------------------------------------------------------
+
+let telefonda = null; // Asistan'ı şu an kullanan telefonun adı
+let telefonSayisi = null;
+let kodSayaci = 0;
+
+function telefonGoster({ liste, bagli }) {
+  $('telefonac').textContent = liste.length ? `Telefon (${liste.length})` : 'Telefon bağla';
+  $('telefonda').hidden = !bagli;
+  $('telefonda').textContent = bagli ? `Şu an telefondan kullanılıyor: ${bagli}. Buradan konuşmak için düğmeye basın.` : '';
+  $('telefonbos').hidden = liste.length > 0;
+  $('telefonlar').replaceChildren(
+    ...liste.map((t) => {
+      const [li, sil] = [document.createElement('li'), document.createElement('button')];
+      Object.assign(sil, { className: 'ikincil', textContent: 'Kaldır', onclick: () => fetch('/telefon', { method: 'POST', body: JSON.stringify({ islem: 'sil', no: t.no }) }) });
+      sil.setAttribute('aria-label', `Kaldır: ${t.ad}`);
+      li.append(`${t.ad} (${t.eklendi})`, sil);
+      return li;
+    }),
+  );
+  if (telefonSayisi !== null && liste.length > telefonSayisi) kodBitir('Telefon eşleşti.');
+  telefonSayisi = liste.length;
+  const birakti = telefonda && !bagli;
+  telefonda = bagli;
+  if (birakti && uyandirma && !acik) ac(true);
+}
+
+function kodBitir(metin) {
+  clearInterval(kodSayaci);
+  $('telefonkod').hidden = true;
+  $('telefonbilgi').textContent = metin;
+}
+
+$('telefonac').onclick = () => {
+  kodBitir('');
+  $('telefonkutu').showModal();
+};
+$('telefonkapat').onclick = () => $('telefonkutu').close();
+$('kodal').onclick = async () => {
+  $('kodal').disabled = true;
+  kodBitir('Hazırlanıyor…');
+  try {
+    const s = await (await fetch('/telefon', { method: 'POST', body: JSON.stringify({ islem: 'kod' }) })).json();
+    if (s.hata) kodBitir(s.hata);
+    else {
+      $('telefonadres').textContent = s.adres;
+      $('kod').textContent = `${s.kod.slice(0, 3)} ${s.kod.slice(3)}`;
+      $('telefonkod').hidden = false;
+      const son = performance.now() + s.sure * 1000;
+      const say = () => {
+        const kalan = Math.max(0, Math.ceil((son - performance.now()) / 1000));
+        $('telefonbilgi').textContent = `Kod ${Math.floor(kalan / 60)}:${String(kalan % 60).padStart(2, '0')} daha geçerli.`;
+        if (!kalan) kodBitir('Kodun süresi doldu.');
+      };
+      say();
+      kodSayaci = setInterval(say, 1000);
+    }
+  } catch {
+    kodBitir('Asistan programına ulaşılamadı.');
+  }
+  $('kodal').disabled = false;
+};
+
 // -- düğmeler, ayarlar, anahtar --------------------------------------------------------
 
 function degistir() {
@@ -571,4 +634,6 @@ olaylar.onmessage = (m) => {
   else if (o.tur === 'hatirlaticilar') hatirlaticilar(o.liste);
   else if (o.tur === 'hafiza') hafizaGoster(o.liste);
   else if (o.tur === 'onay') onayGoster(o.onay);
+  else if (o.tur === 'telefon') telefonGoster(o);
+  else if (o.tur === 'ayar') $('ekran').checked = o.ayar.ekran === 'acik';
 };

@@ -137,6 +137,11 @@ class EkranYok:
 
     def vazgec(self) -> None: ...
 
+    def yeni_istek(self) -> None: ...
+
+    def kilitli(self) -> bool:
+        return False
+
 
 class Ekran(EkranYok):
     """`aygit`: gerçek Windows ya da testlerdeki yerine geçen. Bütün işler tek iş parçacığında sırayla yapılır."""
@@ -146,10 +151,19 @@ class Ekran(EkranYok):
         self.durunca: Callable[[str], None] = lambda neden: None  # kullanıcı Esc ile durdurunca
         self.acik, self.durdu, self.birak = False, "", False
         self.adim, self.son_is, self.son_el = 0, 0.0, 0.0
+        self.son_kare, self.son_tiklar = 0, []  # modelin gördüğü son görüntünün özeti; o görüntüdeyken basılan yerler
         self.esc_bizden = 0.0  # Esc'e en son biz bastık
         self.mesgul = False  # fareyi veya klavyeyi şu an biz kullanıyoruz
         self.havuz = ThreadPoolExecutor(1, "ekran", aygit.baslat)
+        self.yayin = ThreadPoolExecutor(1, "ekran-yayin", aygit.yayin_baslat)  # telefona giden görüntü işlemleri bekletmesin
         self.gozcu: threading.Thread | None = None
+
+    def kilitli(self) -> bool:
+        return self.aygit.kilitli()
+
+    def canli(self) -> bytes:
+        """Telefona giden görüntü: modele gidenden daha sıkışık. `yayin` iş parçacığında çalışır."""
+        return self.aygit.goruntu(60)
 
     def ac(self) -> dict:
         if self.aygit.kilitli():
@@ -157,6 +171,7 @@ class Ekran(EkranYok):
         self.son_is = time.monotonic()
         if not self.acik:
             self.acik, self.durdu, self.adim, self.son_el = True, "", 0, 0.0
+            self.son_tiklar = []
             self.gozcu = threading.Thread(target=self._gozle, daemon=True, name="ekran-gozcu")
             self.gozcu.start()
         return {"ekran": "açık", "not": "Görüntü hemen ardından geliyor. Onu görmeden işlem yapma."}
@@ -168,6 +183,11 @@ class Ekran(EkranYok):
     def vazgec(self) -> None:
         """Süren işlemi yarıda bırakır (kullanıcı sözünü kesti)."""
         self.birak = True
+
+    def yeni_istek(self) -> None:
+        """Kullanıcı yeni bir şey istedi: önceki işin neden durduğu artık söylenmez, yoksa model yine durdurulduğunu sanıyor."""
+        if not self.acik:
+            self.durdu = ""
 
     def _gozle(self) -> None:
         """Kullanıcının elini ve Esc'i izler, ekranın çevresine çerçeve çizer. Hangi tuşa basıldığına bakmaz, Esc dışında."""
@@ -199,7 +219,15 @@ class Ekran(EkranYok):
     # Aşağıdakilerin hepsi havuzun tek iş parçacığında çalışır
 
     def goruntu(self) -> bytes:
-        return self.aygit.goruntu()
+        kare = self.aygit.goruntu()
+        self.son_kare = hash(kare)
+        return kare
+
+    def _bosuna_mi(self, x: float, y: float, tur: str) -> bool:
+        """Aynı yere iki kez basıldı ve ekran hiç değişmedi mi? Donmuş pencerede model aynı yere durmadan basabiliyor."""
+        tik = (round(x / 10), round(y / 10), tur, self.son_kare)
+        self.son_tiklar = [*(t for t in self.son_tiklar if t == tik), tik]
+        return len(self.son_tiklar) > 2
 
     def _yap(self, is_: Callable[[], dict]) -> dict:
         if not self.acik:
@@ -290,6 +318,8 @@ class Ekran(EkranYok):
             # Windows sayfanın içini söyleyemiyorsa (yalnız "belge" diyorsa) modelin söylediği ada bakılır
             if tur != "sag" and n.tur != KUTU and (ad := kritik(*(() if n.tur == BELGE else (n.ad,)), hedef)):
                 return {"ozet": f"“{ad}” düğmesine basılacak ({n.baslik[:60]}).", "dugme": "Evet, bas", "yap": self._onayli(n, lambda: self.aygit.nesne(px, py), bas)}
+            if self._bosuna_mi(x, y, tur):
+                return {"hata": "Buraya iki kez basıldı ama ekranda hiçbir şey değişmedi, bu kez basılmadı. Aynı yere yeniden basma. Başka bir yol dene; yoksa ekranı kapatıp kullanıcıya neyin olmadığını söyle."}
             return bas()
 
         return self._yap(is_)
@@ -444,6 +474,9 @@ class Windows:
         self.uia.ConnectionTimeout = self.uia.TransactionTimeout = 1500  # donmuş bir uygulama bizi bekletmesin
         self.gezgin, self.nokta = self.uia.ControlViewWalker, c.tagPOINT
 
+    def yayin_baslat(self) -> None:
+        self.u.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+
     def boyut(self) -> tuple[int, int]:
         return self.u.GetSystemMetrics(0), self.u.GetSystemMetrics(1)
 
@@ -458,7 +491,7 @@ class Windows:
         finally:
             t.WTSFreeMemory(p)
 
-    def goruntu(self) -> bytes:
+    def goruntu(self, kalite: int = 80) -> bytes:
         """Birincil ekranın JPEG'i. Diske yazılmaz."""
         from ada import _Baslat, _Yuzey
 
@@ -483,7 +516,7 @@ class Windows:
             p.GdipSetInterpolationMode(cizer, 7)
             p.GdipDrawImageRectI(cizer, kaynak, 0, 0, yen, yboy)
             p.GdipDisposeImage(kaynak)
-            nitelik = w.ULONG(80)
+            nitelik = w.ULONG(kalite)
             jpeg = (ctypes.c_byte * 16).from_buffer_copy(bytes.fromhex("01f47c55041ad3119a730000f81ef32e"))
             ayar = _Ayar(1, _Nitelik((ctypes.c_byte * 16).from_buffer_copy(bytes.fromhex("b5e45b1d4afa2d459cdd5db35105e7eb")), 1, 4, ctypes.cast(ctypes.byref(nitelik), ctypes.c_void_p)))
             akis = ctypes.c_void_p(s.SHCreateMemStream(None, 0))

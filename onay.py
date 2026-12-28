@@ -21,6 +21,7 @@ def evet_mi(soz: str) -> bool:
 class Onay:
     def __init__(self, degisti: Callable[[], None] = lambda: None) -> None:
         self.degisti, self.bekleyen, self.sayac = degisti, None, 0
+        self.dugme_an = -SURE  # düğmeyle en son ne zaman onaylandı
 
     def iste(self, ozet: str, dugme: str, yap: Callable[[], dict], tur: int) -> dict:
         self.sayac += 1
@@ -38,6 +39,8 @@ class Onay:
         return b
 
     def sozle(self, soz: str, tur: int) -> dict:
+        if not self.bekleyen and time.monotonic() - self.dugme_an < 30:  # model, düğmeye basıldığını duyunca aracı da çağırabiliyor
+            return {"not": "Kullanıcı düğmeyle zaten onayladı ve iş yapıldı. Yeniden sorma, olmadı deme."}
         if not self.bekleyen or time.monotonic() > self.bekleyen["son"] or tur > self.bekleyen["tur"] + EN_COK_TUR:
             self._al()
             return {"hata": "Bekleyen bir onay yok, hiçbir şey yapılmadı. Silme isteniyorsa önce dosya_sil veya unut aracını çağır."}
@@ -51,7 +54,12 @@ class Onay:
         if not self.bekleyen or self.bekleyen["no"] != no:
             return {"hata": "Bu onayın süresi dolmuş."}
         b = self._al()
-        return b["yap"]() if kabul else {"iptal": "Vazgeçildi, hiçbir şey yapılmadı."}
+        if not kabul:
+            return {"iptal": "Vazgeçildi, hiçbir şey yapılmadı."}
+        sonuc = b["yap"]()
+        if "hata" not in sonuc:
+            self.dugme_an = time.monotonic()
+        return sonuc
 
     def iptal(self) -> dict:
         return {"iptal": "Vazgeçildi, hiçbir şey yapılmadı."} if self._al() else {"hata": "Bekleyen bir onay yok."}

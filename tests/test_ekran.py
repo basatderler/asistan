@@ -28,10 +28,12 @@ class SahteAygit:
 
     def baslat(self): ...
 
+    def yayin_baslat(self): ...
+
     def boyut(self):
         return 1000, 1000
 
-    def goruntu(self):
+    def goruntu(self, kalite=80):
         return b"\xff\xd8kare%d" % len(self.olan)
 
     def nesne(self, x, y):
@@ -475,3 +477,15 @@ async def test_izin_pencereden_verilir(ac, sayfa, ayri_dizin, tmp_path):  # noqa
 
 def test_yaparken_yazilari():
     assert araclar.yaparken("tikla", {"hedef": "Dosya"}) == "“Dosya” öğesine tıklıyorum" and araclar.yaparken("tikla", {}) == "Bakıyorum" and "ctrl+s" in araclar.yaparken("tus", {"tuslar": "ctrl+s"})
+
+
+def test_ekran_degismeden_ayni_yere_durmadan_basmaz():
+    a, e = kur()
+    a.goruntu = lambda kalite=80: b"donmus"
+    e.goruntu()
+    assert [("hata" in e.tikla(500, 300 + i, "Yeni")) for i in range(4)] == [False, False, True, True]
+    assert len(a.olan) == 2
+    assert "tiklandi" in e.tikla(100, 100, "Başka yer")  # başka yere basabilir
+    a.goruntu = lambda kalite=80: b"degisti"
+    e.goruntu()
+    assert "tiklandi" in e.tikla(500, 300, "Yeni")  # ekran değişince aynı yere de

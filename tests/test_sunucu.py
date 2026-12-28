@@ -187,8 +187,8 @@ async def test_son_pencere_kapaninca_fark_edilir(ac, http, monkeypatch):
     monkeypatch.setattr(sunucu.asyncio, "wait_for", lambda is_, sure: gercek(is_, min(sure, 0.05)))
     adres = await ac(SahteGemini())
     async with http.get(adres + "/olaylar", timeout=aiohttp.ClientTimeout(timedelta(seconds=5).total_seconds())) as r:
-        ilk = [json.loads((await r.content.readuntil(b"\n\n")).removeprefix(b"data: ")) for _ in range(3)]
-        assert ilk == [{"tur": "hatirlaticilar", "liste": []}, {"tur": "hafiza", "liste": []}, {"tur": "onay", "onay": None}]
+        ilk = [json.loads((await r.content.readuntil(b"\n\n")).removeprefix(b"data: ")) for _ in range(5)]
+        assert ilk == [{"tur": "ayar", "ayar": {"ekran": "kapali"}}, {"tur": "telefon", "liste": [], "bagli": None}, {"tur": "hatirlaticilar", "liste": []}, {"tur": "hafiza", "liste": []}, {"tur": "onay", "onay": None}]
         assert (await r.content.readline()).startswith(b":")
 
 

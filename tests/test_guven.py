@@ -218,3 +218,15 @@ async def test_ogrenilen_bilgi_hemen_ve_sonraki_oturumda_bilinir(ac, http):  # n
             await oku(ws, "bitti" if len(g.ayarlar) < 2 and not g.yonergeler else "hazir")
     assert "1. Köpeğinin adı Fındık" in g.yonergeler[0][1] and "1. Köpeğinin adı Fındık" in g.ayarlar[1].system_instruction
     assert json.loads((sunucu.DIZIN / "hafiza.json").read_text(encoding="utf-8"))[0]["bilgi"] == "Köpeğinin adı Fındık"
+
+
+def test_dugmeyle_onaylanan_is_icin_model_olmadi_demez():
+    o, yapilan = onay.Onay(), []
+    o.iste("Gönderilecek", "Gönder", lambda: yapilan.append(1) or {"tiklandi": "Gönder"}, 1)
+    o.dugmeyle(1, True)
+    assert "zaten" in o.sozle("evet", 2)["not"] and yapilan == [1]
+    o.iste("Silinecek", "Sil", lambda: yapilan.append(2) or {}, 2)
+    assert "hata" in o.sozle("evet", 2) and yapilan == [1]  # yeni onay, eskisinin yerine geçmez
+    o.dugmeyle(2, False)
+    o.dugme_an = -200
+    assert "hata" in o.sozle("evet", 4) and yapilan == [1]

@@ -1,0 +1,14 @@
+.gradle/
+.kotlin/
+build/
+.idea/
+*.iml
+local.properties
+*.apk
+*.aab
+
+# İmza anahtarı ve gizli bilgiler
+*.jks
+*.keystore
+keystore.properties
+.env

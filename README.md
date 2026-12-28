@@ -12,6 +12,13 @@ Türkçe sesli asistan. Ekranın üstündeki dinamik adada (WinRust) yaşar, Gem
   - Durdurmak için "dur" de veya iki kez Esc'e bas. "Dur" bu bilgisayarda çevrimdışı da dinlenir. Fareyi veya klavyeyi kullanırsan bekler, bırakınca sürdürür.
   - Gönder, Sil, Öde, Paylaş gibi düğmelere ve mesaj kutusunda Enter'a basmadan önce "evet" demeni bekler. Şifre kutusuna, komut satırına ve kendi penceresine dokunmaz.
   - Ekran görüntüleri Gemini'ye gider, bu bilgisayara kaydedilmez. Ücretsiz anahtarda Google bunları ürünlerini geliştirmek için kullanabilir ve görevliler görebilir: o sırada özel bir şey açık olmasın.
+- **Telefondan kullan:** Android uygulaması `android/` klasöründe. Telefon bilgisayara yalnızca Tailscale üzerinden ulaşır, internete kapı açılmaz.
+  1. Telefonda ve bilgisayarda Tailscale aynı hesapla açık olsun.
+  2. Bilgisayardaki pencerede **Telefon bağla**, sonra **Kod al**. Kod 5 dakika ve tek kullanım geçerlidir.
+  3. Telefondaki uygulamada adresi ve kodu gir.
+  - Yazarak veya konuşarak iste. Ekran kullanılırken görüntü telefona gelir; basılacak yer basmadan önce işaretlenir, onay düğmeleri de telefonda çıkar. **Durdur** hemen durdurur.
+  - Aynı anda tek yer dinler: telefon bağlanınca bilgisayardaki pencere bırakır, düğmesine basınca geri alır.
+  - Telefon kaybolursa **Telefon bağla** penceresinden kaldır. Bilgisayar kilitliyken ekran kullanılamaz, konuşma çalışır.
 - **Tamamen kapat:** Penceredeki **Tamamen kapat** düğmesi. Yeniden açılana kadar hatırlatıcılar da çalmaz.
 
 | Dosya | İşi |
@@ -24,12 +31,15 @@ Türkçe sesli asistan. Ekranın üstündeki dinamik adada (WinRust) yaşar, Gem
 | `dosyalar.py` | Dosya bulma, açma, Geri Dönüşüm Kutusu'na taşıma |
 | `onay.py` | Silmeden önce onay: kararı model değil, kullanıcının sözü veya düğme verir |
 | `ekran.py` | Ekranı görme, fare, klavye; basmadan önce Windows'a orada ne olduğunu sorar |
+| `telefon.py` | Telefon eşleştirme (kod, anahtar), Tailscale kapısı |
 | `uyandirma.py` | "Asistan" sözünü ve ekran kullanılırken "dur"u çevrimdışı tanır (Vosk) |
 | `ada.py` | Dinamik adadaki renkler, nokta ve cevap baloncuğu. WinRust'ı değiştirmez, üstüne kendi saydam pencerelerini çizer |
 | `pencere.py` | Chrome penceresini görünmez tutar, gösterir, kapatılırsa yeniden açar |
 | `web/` | Pencere: mikrofon, hoparlör, yazılar, alarm sesi, 20 cümlelik test |
+| `android/` | Telefon uygulaması (Kotlin, Compose) |
 | `tests/` | `uv run pytest` (Chrome gerekir) |
 
 Anahtar Windows Kimlik Bilgileri Yöneticisi'nde (`asistan-gemini`); ayarlar, hatırlatıcılar, hafıza ve konuşma günlüğü `%USERPROFILE%\.asistan` klasöründe durur.
 Model `ASISTAN_MODEL` ortam değişkeniyle değiştirilebilir.
 Uyandırma için [vosk-model-small-tr-0.3](https://alphacephei.com/vosk/models) (Apache 2.0) içeriği `%USERPROFILE%\.asistan\model` klasöründe olmalı. Yoksa uyandırma kapalı kalır, "dur" da yalnızca Google'ın yazıya dökmesinden anlaşılır.
+Telefon uygulaması: `android` klasöründe `gradlew :app:testDebugUnitTest :app:assembleRelease`, çıktı `app/build/outputs/apk/release/app-release.apk`. İmza için `android/asistan.jks` ve `android/keystore.properties` gerekir; ikisi de depoda yok, yedeğini ayrı sakla. Kaybolursa telefondaki uygulama güncellenemez, kaldırılıp yeniden kurulur. `-Pdeneme` yalnızca öykünücü içindir, telefona o sürümü kurma.
