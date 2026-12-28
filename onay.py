@@ -10,7 +10,7 @@ from bilgisayar import sade
 
 SURE = 120  # saniye
 EN_COK_TUR = 3  # sonra gelen 'evet' başka bir soruya olabilir
-_EVET = re.compile(r"(evet ?){1,2}( ?(sil|silebilirsin|unut|eminim|lutfen|onayliyorum|efendim))*|onayliyorum( evet)?")
+_EVET = re.compile(r"(evet ?){1,2}( ?(sil|silebilirsin|unut|gonder|gonderebilirsin|bas|yap|eminim|lutfen|onayliyorum|efendim))*|onayliyorum( evet)?")
 
 
 def evet_mi(soz: str) -> bool:

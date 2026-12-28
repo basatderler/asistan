@@ -55,6 +55,8 @@ class SahteGemini:
         self.yonergeler: list[tuple[int, str]] = []
         self.gecmis: list[tuple[int, list[tuple[str, str]]]] = []
         self.dugmeler: list[tuple[int, list[tuple[str, str]]]] = []
+        self.kareler: list[tuple[str, bytes, str]] = []  # ("tur" ya da "video", görüntü, yanındaki yazı)
+        self.kare_sonrasi = None  # yeni kare modelin önüne gelince çağrılır
 
     @asynccontextmanager
     async def baglan(self, ayar):
@@ -73,7 +75,11 @@ class Oturum:
         for i in iletiler:
             self.kuyruk.put_nowait(i)
 
-    async def send_realtime_input(self, *, audio) -> None:
+    async def send_realtime_input(self, *, audio=None, video=None) -> None:
+        if video:
+            assert video.mime_type == "image/jpeg"
+            self.gemini.kareler.append(("video", video.data, ""))
+            return
         assert audio.mime_type == "audio/pcm;rate=16000"
         self.sayac += 1
         self.gemini.gelen.append(audio.data)
@@ -89,6 +95,11 @@ class Oturum:
         self.gemini.yonergeler.append((self.no, system_instruction))
 
     async def send_client_content(self, *, turns, turn_complete) -> None:
+        if (resim := turns[0].parts[0].inline_data) and turn_complete:
+            self.gemini.kareler.append(("tur", resim.data, turns[0].parts[1].text))
+            if self.gemini.kare_sonrasi:
+                self.gemini.kare_sonrasi(self, len(self.gemini.kareler))
+            return
         (self.gemini.dugmeler if turn_complete else self.gemini.gecmis).append((self.no, [(t.role, t.parts[0].text) for t in turns]))
 
     async def receive(self):
@@ -138,12 +149,12 @@ def ortam(tmp_path):
 
 @pytest.fixture
 async def ac(aiohttp_server):
-    async def _ac(gemini, dene=None, uyandirici=None, ada=None, pencere=None):
+    async def _ac(gemini, dene=None, uyandirici=None, ada=None, pencere=None, ekran=None, durdurucu=None):
         async def kabul(anahtar):
             return None
 
         kapi = unused_port()
-        _ac.son = sunucu.uygulama(gemini.baglan, dene or kabul, kapi, uyandirici, ada, pencere)
+        _ac.son = sunucu.uygulama(gemini.baglan, dene or kabul, kapi, uyandirici, ada, pencere, ekran, durdurucu)
         await aiohttp_server(_ac.son, port=kapi)
         return f"http://127.0.0.1:{kapi}"
 

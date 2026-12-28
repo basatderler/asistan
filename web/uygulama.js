@@ -220,6 +220,7 @@ function olay(o) {
     $('ses').value = o.ayar.ses;
     $('tempo').value = o.ayar.tempo;
     uyandirmaUygula(o.ayar.uyandirma === 'acik');
+    $('ekran').checked = o.ayar.ekran === 'acik';
   } else if (o.tur === 'kaynak') kaynaklar(o.liste);
   else if (o.tur === 'hata' && uyandirma && !['anahtar', 'uyandirma'].includes(o.kod)) {
     $('hata').textContent = o.metin;
@@ -449,7 +450,7 @@ async function onayKarar(kabul) {
   if (onayNo === null) return;
   const r = await fetch('/onay', { method: 'POST', body: JSON.stringify({ no: onayNo, kabul }) });
   const s = await r.json();
-  bilgi(s.hata ?? s.iptal ?? (s.silindi ? `Silindi: ${s.silindi}. ${s.not}` : `Unutuldu: ${s.unutuldu}.`));
+  bilgi(s.hata ?? s.iptal ?? (s.silindi ? `Silindi: ${s.silindi}. ${s.not}` : s.unutuldu ? `Unutuldu: ${s.unutuldu}.` : 'Yapıldı.'));
 }
 $('onayla').onclick = () => onayKarar(true);
 $('vazgec').onclick = () => onayKarar(false);
@@ -473,6 +474,21 @@ function hafizaGoster(liste) {
 }
 $('hafizaac').onclick = () => $('hafizakutu').showModal();
 $('hafizakapat').onclick = () => $('hafizakutu').close();
+
+// -- ekranı kullanma izni ---------------------------------------------------------------
+
+const ekranAyarla = (acik) => fetch('/ayar', { method: 'POST', body: JSON.stringify({ ekran: acik ? 'acik' : 'kapali' }) });
+$('ekran').onchange = () => {
+  if (!$('ekran').checked) return ekranAyarla(false);
+  $('ekran').checked = false; // izin verilene kadar kapalı görünsün
+  $('ekrankutu').showModal();
+};
+$('ekranvazgec').onclick = () => $('ekrankutu').close();
+$('ekranizin').onclick = async () => {
+  await ekranAyarla(true);
+  $('ekran').checked = true;
+  $('ekrankutu').close();
+};
 
 // -- düğmeler, ayarlar, anahtar --------------------------------------------------------
 
@@ -540,6 +556,7 @@ for (const t of d.tempolar) $('tempo').add(new Option(TEMPO_ADI[t], t, false, t 
 uykuMs = d.uyku_sn * 1000;
 durum('kapali');
 $('uyandirma').disabled = !d.uyandirma_var;
+$('ekran').checked = d.ayar.ekran === 'acik';
 if (!d.anahtar) anahtarSor();
 else if (d.uyandirma_var) uyandirmaUygula(d.ayar.uyandirma === 'acik');
 const olaylar = new EventSource('/olaylar');

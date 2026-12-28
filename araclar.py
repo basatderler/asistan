@@ -15,6 +15,7 @@ import aiohttp
 import bilgisayar
 from ddgs import DDGS
 from dosyalar import Dosyalar
+from ekran import EkranYok
 from google.genai import types
 from hafiza import Hafiza
 from hatirlatici import GUNLER, Hatirlaticilar
@@ -119,11 +120,15 @@ async def internette_ara(sorgu: str, haber: bool = False) -> dict:
 
 
 def _tanim(ad: str, aciklama: str, alanlar: dict, zorunlu: tuple = ()) -> types.FunctionDeclaration:
-    # BLOCKING: sonuç gelmeden yanıt uydurmasın
+    # BLOCKING: sonuç gelmeden yanıt uydurmasın. Ekran araçlarında yanıt sessiz verilir, ardından yeni görüntü gider
     sema = {"type": "object", "properties": alanlar, "required": list(zorunlu)} if alanlar else None
-    return types.FunctionDeclaration(name=ad, description=aciklama, parameters_json_schema=sema, behavior=types.Behavior.BLOCKING)
+    return types.FunctionDeclaration(name=ad, description=aciklama, parameters_json_schema=sema, behavior=types.Behavior.NON_BLOCKING if ad in SESSIZ else types.Behavior.BLOCKING)
 
 
+EKRAN = ("ekran_ac", "tikla", "yaz", "tus", "kaydir", "surukle", "bekle")  # sonucu ancak yeni ekran görüntüsünde belli olanlar
+SESSIZ = (*EKRAN, "ekran_kapat")  # yanıtı modeli konuşturmadan verilebilenler
+EKRANI_DEGISTIREN = (*EKRAN, "onay_ver", "uygulama_ac", "site_ac", "dosya_ac")
+_KOOR = {"x": {"type": "integer", "description": "0-1000, soldan sağa"}, "y": {"type": "integer", "description": "0-1000, yukarıdan aşağı"}}
 _DOSYA = {
     "ad": {"type": "string", "description": "Dosya adından kelimeler, eksiz: elektrik fatura"},
     "klasor": {"type": "string", "enum": ["Masaüstü", "Belgeler", "İndirilenler", "Resimler", "Videolar", "Müzik"], "description": "Yalnızca kullanıcı söylediyse"},
@@ -167,6 +172,14 @@ TANIMLAR = types.Tool(function_declarations=[
             "tempo": {"type": "string", "enum": ["canli", "normal", "yavas"]}, "sehir": {"type": "string"}, "uyandirma": {"type": "string", "enum": ["acik", "kapali"], "description": "Uyandırma sözü"}}),
     _tanim("asistan_penceresi", "Senin kendi pencereni (yazışma, ayarlar, hafıza listesi) gösterir veya gizler: 'pencereni aç', 'ayarlarını göster', 'pencereni kapat'. Gizliyken de çalışırsın. Tamamen kapatılman istenirse pencereyi göster ve en alttaki 'Tamamen kapat' düğmesini söyle.",
            {"goster": {"type": "boolean", "description": "true gösterir, false gizler"}}, ("goster",)),
+    _tanim("ekran_ac", "Kullanıcının ekranını görmeni ve fareyle klavyeyi kullanmanı sağlar. Açık bir uygulamada veya sayfada tıklama, yazma, form doldurma, ayar değiştirme istenince ya da 'ekranımda ne var', 'buna bak' denince çağır. Hazır bir aracın olan işlerde (uygulama veya site açma, ses, dosya, hatırlatıcı) çağırma.", {}),
+    _tanim("tikla", "Ekranda bir noktaya tıklar.", {**_KOOR, "hedef": {"type": "string", "description": "Tıklanan şeyin ekranda yazan adı; yazısı yoksa ne olduğu"}, "tur": {"type": "string", "enum": ["sol", "cift", "sag"], "description": "Söylenmezse sol. Masaüstü simgesi ve dosya açmak için cift"}}, ("x", "y", "hedef")),
+    _tanim("yaz", "Yazı kutusuna yazar. Kutu odakta değilse x ve y ver, önce oraya tıklar.", {**_KOOR, "metin": {"type": "string", "description": "Yazılacak tam metin"}, "yerine": {"type": "boolean", "description": "Kutudaki eski yazı silinip yenisi yazılacaksa true"}}, ("metin",)),
+    _tanim("tus", "Klavyede bir tuşa veya birleşime basar.", {"tuslar": {"type": "string", "description": "enter, tab, esc, bosluk, backspace, delete, home, end, pageup, pagedown, yukari, asagi, sol, sag, f5, ctrl+s, alt+f4 gibi"}}, ("tuslar",)),
+    _tanim("kaydir", "Verilen noktadaki sayfayı veya listeyi kaydırır.", {**_KOOR, "yon": {"type": "string", "enum": ["asagi", "yukari"]}, "adet": {"type": "integer", "description": "Fare tekerleğinin kaç diş döneceği, 1-20. Söylenmezse 5"}}, ("x", "y", "yon")),
+    _tanim("surukle", "Bir şeyi tutup başka yere bırakır.", {**_KOOR, "x2": {"type": "integer", "description": "Bırakılacak yer, 0-1000"}, "y2": {"type": "integer", "description": "Bırakılacak yer, 0-1000"}, "hedef": {"type": "string", "description": "Neyin nereye sürüklendiği"}}, ("x", "y", "x2", "y2", "hedef")),
+    _tanim("bekle", "Sayfa veya uygulama hâlâ yükleniyorsa bekler, sonra yeni görüntü gelir.", {"saniye": {"type": "number", "description": "En çok 5"}}),
+    _tanim("ekran_kapat", "Ekranı görmeyi bırakır. Ekrandaki iş bitince veya kullanıcı bırakmanı isteyince çağır.", {}),
 ])  # fmt: skip
 YAPARKEN = {
     "hava_durumu": "Hava durumuna bakıyorum", "internette_ara": "İnternette arıyorum", "doviz_kuru": "Kura bakıyorum", "saat": "Saate bakıyorum",
@@ -174,8 +187,15 @@ YAPARKEN = {
     "hatirlatici_listele": "Hatırlatıcılara bakıyorum", "hatirlatici_sil": "Hatırlatıcıyı siliyorum", "asistan_ayari": "Ayarımı değiştiriyorum",
     "aklinda_tut": "Aklıma yazıyorum", "unut": "Hafızama bakıyorum", "dosya_bul": "Dosyalara bakıyorum", "dosya_ac": "Dosyayı açıyorum", "dosya_sil": "Onayınızı bekliyorum",
     "onay_ver": "Onayı kontrol ediyorum", "onay_iptal": "Vazgeçiyorum", "mesaj_hazirla": "Mesajı hazırlıyorum",
-    "asistan_penceresi": "Penceremi ayarlıyorum",
+    "asistan_penceresi": "Penceremi ayarlıyorum", "ekran_ac": "Ekranınıza bakıyorum", "yaz": "Yazıyorum", "kaydir": "Kaydırıyorum", "surukle": "Sürüklüyorum", "bekle": "Açılmasını bekliyorum",
+    "ekran_kapat": "Ekrana bakmayı bıraktım",
 }  # fmt: skip
+
+
+def yaparken(ad: str, g: dict) -> str:
+    if ad == "tikla" and (hedef := str(g.get("hedef") or "").strip()[:40]):
+        return f"“{hedef}” öğesine tıklıyorum"
+    return f"{str(g.get('tuslar'))[:20]} tuşuna basıyorum" if ad == "tus" else YAPARKEN.get(ad, "Bakıyorum")
 
 
 @dataclass
@@ -191,6 +211,8 @@ class Ortam:
     tur: int  # kaçıncı konuşma turu: onay, sorulduğu turda verilemez
     son_soz: Callable[[], Awaitable[str]]  # kullanıcının bu turda söylediği
     pencere: PencereYok = field(default_factory=PencereYok)
+    ekran: EkranYok = field(default_factory=EkranYok)
+    ekran_izni: bool = False  # kullanıcı penceredeki ayardan verir
 
 
 def _no(deger: object) -> int | None:
@@ -201,11 +223,45 @@ def _sayi(deger: object) -> float | None:
     return float(deger) if isinstance(deger, int | float) and not isinstance(deger, bool) else None
 
 
+async def ekranda(ad: str, g: dict, o: Ortam) -> dict:
+    e, metin = o.ekran, lambda k, sinir=80: str(g.get(k) or "").strip()[:sinir]
+    if ad == "ekran_kapat":
+        e.kapat()
+        return {"ekran": "kapandı"}
+    if not o.ekran_izni:
+        e.kapat()
+        return {"hata": "Ekranı kullanma izni kapalı. Kullanıcıya bunu penceredeki “Ekranımı görüp kullanabilsin” seçeneğinden açabileceğini söyle. İzni sen açamazsın."}
+    if ad == "ekran_ac":
+        return e.ac()
+    if not e.acik:
+        return {"hata": e.durdu or "Ekran kapalı. Önce ekran_ac aracını çağır."}
+    x, y, x2, y2 = (_sayi(g.get(k)) for k in ("x", "y", "x2", "y2"))
+    match ad:
+        case "tikla" if None not in (x, y):
+            is_ = (e.tikla, x, y, metin("hedef"), metin("tur") if g.get("tur") in ("cift", "sag") else "sol")
+        case "yaz" if str(g.get("metin") or ""):
+            is_ = (e.yaz, str(g["metin"])[:2000], x, y, g.get("yerine") is True)
+        case "tus":
+            is_ = (e.tus, metin("tuslar", 40))
+        case "kaydir" if None not in (x, y):
+            is_ = (e.kaydir, x, y, metin("yon"), _no(g.get("adet")) or 5)
+        case "surukle" if None not in (x, y, x2, y2):
+            is_ = (e.surukle, x, y, x2, y2, metin("hedef"))
+        case "bekle":
+            is_ = (e.bekle, _sayi(g.get("saniye")) or 1.0)
+        case _:
+            return {"hata": "Koordinat veya bilgi eksik."}
+    h = await asyncio.wrap_future(e.havuz.submit(*is_))
+    return o.onay.iste(h["ozet"], h["dugme"], h["yap"], o.tur) if "yap" in h else h
+
+
 async def calistir(ad: str, g: dict, o: Ortam) -> dict:
     metin = lambda k, sinir=200: str(g.get(k) or "").strip()[:sinir]  # noqa: E731
     try:
-        async with asyncio.timeout(12):
+        async with asyncio.timeout(20 if ad in EKRAN else 12):
             match ad:
+                case "ekran_ac" | "tikla" | "yaz" | "tus" | "kaydir" | "surukle" | "bekle" | "ekran_kapat":
+                    return await ekranda(ad, g, o)
                 case "hava_durumu":
                     return await hava_durumu(metin("sehir", 80) or o.sehir)
                 case "doviz_kuru":
@@ -228,7 +284,7 @@ async def calistir(ad: str, g: dict, o: Ortam) -> dict:
                 case "hatirlatici_sil":
                     return o.hatirlaticilar.sil(_no(g.get("no")))
                 case "asistan_ayari":
-                    return await o.ayar_degistir(g)
+                    return await o.ayar_degistir({k: v for k, v in g.items() if k != "ekran"})  # o izni yalnızca kullanıcı verir
                 case "asistan_penceresi":
                     ac = g.get("goster") is not False
                     await asyncio.to_thread(o.pencere.goster if ac else o.pencere.gizle)

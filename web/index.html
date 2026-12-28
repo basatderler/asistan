@@ -78,6 +78,8 @@ dialog form{display:grid;gap:10px}
     <div class="satir"><button class="ikincil" id="atla">Bu cümleyi atla</button><button class="ikincil" id="bitir">Testi bitir</button></div>
   </section>
   <div class="satir"><label class="secenek"><input type="checkbox" role="switch" id="uyandirma">“Asistan” deyince uyan</label><button class="ikincil" id="uyantest" hidden>Uyandırma testi</button></div>
+  <div class="satir"><label class="secenek"><input type="checkbox" role="switch" id="ekran" aria-describedby="ekrannot">Ekranımı görüp kullanabilsin</label></div>
+  <p class="not" id="ekrannot">Yalnızca siz isteyince bakar; o sırada ekranın çevresi turkuaz olur. Durdurmak için “dur” deyin veya iki kez Esc’e basın.</p>
   <div class="satir">
     <label>Ses<select id="ses"></select></label>
     <label>Tempo<select id="tempo"></select></label>
@@ -98,6 +100,12 @@ dialog form{display:grid;gap:10px}
   <h2 id="onaybaslik">Onaylıyor musunuz?</h2>
   <p id="onayozet"></p>
   <div class="satir"><button class="ikincil" id="vazgec" autofocus>Vazgeç</button><button class="ana" id="onayla"></button></div>
+</dialog>
+<dialog id="ekrankutu" aria-labelledby="ekranbaslik">
+  <h2 id="ekranbaslik">Ekranınız Google’a gönderilecek</h2>
+  <p>Ekranda bir iş istediğinizde, iş bitene kadar ekran görüntüleriniz Gemini’ye gider. Ücretsiz Gemini anahtarında Google bunları ürünlerini geliştirmek için kullanabilir ve görevliler görebilir.</p>
+  <p>O sırada ekranda şifre, banka, kimlik veya başkasına ait özel bir şey açık olmasın.</p>
+  <div class="satir"><button class="ikincil" id="ekranvazgec" autofocus>Vazgeç</button><button class="ana" id="ekranizin">Anladım, aç</button></div>
 </dialog>
 <dialog id="hafizakutu" aria-labelledby="hafizabaslik">
   <h2 id="hafizabaslik">Hakkımda bildiklerin</h2>

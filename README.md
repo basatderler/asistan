@@ -8,6 +8,10 @@ Türkçe sesli asistan. Ekranın üstündeki dinamik adada (WinRust) yaşar, Gem
 - **Bilgisayarla birlikte başlar:** Başlangıç klasöründeki `Asistan` kısayolu (`sunucu.py --kucuk`) programı penceresini göstermeden açar. İstemezsen Görev Yöneticisi > Başlangıç uygulamaları'ndan kapat.
 - **Ada:** Soldaki turkuaz nokta "Asistan" denmesini beklediğini gösterir. Dinlerken renkler salınır, duyduğu söz ve cevabı adanın altındaki baloncukta çıkar. Baloncuğa sol tık pencereyi açar, sağ tık baloncuğu kapatır.
 - **Pencere:** "Pencereni aç" de, baloncuğa tıkla veya kısayola bas. Pencereyi kapatınca program durmaz: mikrofon Chrome'da olduğu için yerine görünmez bir pencere açılır. Alarm çalınca pencere kendiliğinden gelir.
+- **Ekranı kullandır:** Pencereden “Ekranımı görüp kullanabilsin” seçeneğini aç, sonra "Not Defteri'ne şunu yaz", "bu listede kahveyi işaretle" gibi iste. Ekrana yalnızca sen isteyince bakar; o sırada ekranın çevresi turkuaz olur.
+  - Durdurmak için "dur" de veya iki kez Esc'e bas. "Dur" bu bilgisayarda çevrimdışı da dinlenir. Fareyi veya klavyeyi kullanırsan bekler, bırakınca sürdürür.
+  - Gönder, Sil, Öde, Paylaş gibi düğmelere ve mesaj kutusunda Enter'a basmadan önce "evet" demeni bekler. Şifre kutusuna, komut satırına ve kendi penceresine dokunmaz.
+  - Ekran görüntüleri Gemini'ye gider, bu bilgisayara kaydedilmez. Ücretsiz anahtarda Google bunları ürünlerini geliştirmek için kullanabilir ve görevliler görebilir: o sırada özel bir şey açık olmasın.
 - **Tamamen kapat:** Penceredeki **Tamamen kapat** düğmesi. Yeniden açılana kadar hatırlatıcılar da çalmaz.
 
 | Dosya | İşi |
@@ -19,7 +23,8 @@ Türkçe sesli asistan. Ekranın üstündeki dinamik adada (WinRust) yaşar, Gem
 | `hafiza.py` | Kullanıcı hakkında aklında tuttukları |
 | `dosyalar.py` | Dosya bulma, açma, Geri Dönüşüm Kutusu'na taşıma |
 | `onay.py` | Silmeden önce onay: kararı model değil, kullanıcının sözü veya düğme verir |
-| `uyandirma.py` | "Asistan" sözünü çevrimdışı tanır (Vosk) |
+| `ekran.py` | Ekranı görme, fare, klavye; basmadan önce Windows'a orada ne olduğunu sorar |
+| `uyandirma.py` | "Asistan" sözünü ve ekran kullanılırken "dur"u çevrimdışı tanır (Vosk) |
 | `ada.py` | Dinamik adadaki renkler, nokta ve cevap baloncuğu. WinRust'ı değiştirmez, üstüne kendi saydam pencerelerini çizer |
 | `pencere.py` | Chrome penceresini görünmez tutar, gösterir, kapatılırsa yeniden açar |
 | `web/` | Pencere: mikrofon, hoparlör, yazılar, alarm sesi, 20 cümlelik test |
@@ -27,4 +32,4 @@ Türkçe sesli asistan. Ekranın üstündeki dinamik adada (WinRust) yaşar, Gem
 
 Anahtar Windows Kimlik Bilgileri Yöneticisi'nde (`asistan-gemini`); ayarlar, hatırlatıcılar, hafıza ve konuşma günlüğü `%USERPROFILE%\.asistan` klasöründe durur.
 Model `ASISTAN_MODEL` ortam değişkeniyle değiştirilebilir.
-Uyandırma için [vosk-model-small-tr-0.3](https://alphacephei.com/vosk/models) (Apache 2.0) içeriği `%USERPROFILE%\.asistan\model` klasöründe olmalı. Yoksa yalnızca bu seçenek kapalı kalır.
+Uyandırma için [vosk-model-small-tr-0.3](https://alphacephei.com/vosk/models) (Apache 2.0) içeriği `%USERPROFILE%\.asistan\model` klasöründe olmalı. Yoksa uyandırma kapalı kalır, "dur" da yalnızca Google'ın yazıya dökmesinden anlaşılır.

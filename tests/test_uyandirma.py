@@ -132,6 +132,17 @@ def test_gercek_sesler():
     assert giden in bytes(16000) + once + hava + bytes(48000) and an + 0.04 - len(giden) / 32000 > 0.5 + 6 - 0.1
 
 
+@pytest.mark.skipif(not uyandirma.var_mi(MODEL), reason="tanıma modeli kurulu değil")
+def test_dur_yerelde_taninir_baska_komutta_durmaz():
+    k = uyandirma.Durdurma(uyandirma.model_yukle(MODEL))
+
+    def kac(ad):
+        ses = bytes(16000) + (SESLER / f"{ad}.pcm").read_bytes() + bytes(32000)
+        return sum(k.dinle(ses[i : i + 1280]) for i in range(0, len(ses), 1280))
+
+    assert (kac("dur"), kac("komutlar"), kac("benzer_sozler")) == (3, 0, 0)  # "Dur!", "Asistan, dur!", "Dur artık."
+
+
 def test_bekleme_ayari_bozuk_kayitta_kapali_kalir():
     (sunucu.DIZIN / "ayar.json").write_text(json.dumps({"uyandirma": True}), encoding="utf-8")
     assert sunucu.ayar_oku()["uyandirma"] == "kapali"

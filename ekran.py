@@ -1,0 +1,635 @@
+"""Ekranı görüp fare ve klavyeyi kullanma.
+
+Model yalnızca ister. Basılacak yerde ne olduğu Windows'a (UI Automation) burada sorulur: Gönder, Sil, Öde gibi
+düğmelere onaysız basılmaz, şifre kutusuna, uçbirime ve Asistan'ın kendi penceresine hiç dokunulmaz.
+Fareyi veya klavyeyi kullanan kişi her zaman önceliklidir; iki kez Esc her şeyi durdurur.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import os
+import re
+import threading
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from ctypes import wintypes as w
+from dataclasses import dataclass
+
+from bilgisayar import sade
+from hafiza import numara_gizli_mi
+
+log = logging.getLogger("asistan")
+
+GENISLIK = 1280  # gönderilen görüntünün eni: ölçümde 1920'den kötü değildi, yarı boyutta
+EN_COK_ADIM = 40  # bir işte
+BOSTA_SN = 120  # bu kadar işlem olmazsa ekran kapanır
+EL_SN = 1.2  # kullanıcı fareyi veya klavyeyi bırakalı bu kadar olmadan işlem yapma
+
+_KRITIK = re.compile(
+    r"\b(gonder|send|sil|delete|kaldir|remove|bosalt|empty|uninstall|sifirla|reset|ode|odeme yap|pay|satin al|buy|purchase|siparis ver|siparisi (ver|onayla|tamamla)|order|checkout|havale|transfer"
+    r"|paylas|share|yayinla|publish|post|tweetle|onayla|onayliyorum|confirm|kabul|accept|agree|imzala|abone ol|subscribe|kaydol|uye ol|sign up)\b"
+)
+_COP = re.compile(r"\b(geri donusum|recycle bin|cop kutusu|trash)\b")
+_MESAJ = re.compile(r"\b(whatsapp|telegram|messenger|instagram|discord|slack|teams|signal)\b")
+_MESAJ_KUTUSU = re.compile(r"\b(mesaj\w*|message|ileti\w*|yanit\w*|reply|yorum\w*|comment|sohbet|chat)\b")
+_KOMUT = re.compile(r"\b(cmd|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|msiexec|wsl)\b|\.(exe|bat|cmd|ps1|vbs|msi|lnk)\b", re.I)
+UCBIRIM = {"windowsterminal.exe", "openconsole.exe", "conhost.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe", "mintty.exe", "wsl.exe", "regedit.exe", "mmc.exe"}
+KABUK = {"explorer.exe", "searchhost.exe", "startmenuexperiencehost.exe", "searchapp.exe"}
+KUTU, BELGE = 50004, 50030  # UI Automation türleri: Edit, Document
+YAZI = (KUTU, BELGE)
+DUGME = (50000, 50005, 50011, 50031)  # Button, Hyperlink, MenuItem, SplitButton
+
+TUSLAR = {
+    "ctrl": 0x11, "shift": 0x10, "alt": 0x12, "enter": 0x0D, "tab": 0x09, "esc": 0x1B, "bosluk": 0x20, "space": 0x20, "backspace": 0x08, "delete": 0x2E, "home": 0x24, "end": 0x23,
+    "pageup": 0x21, "pagedown": 0x22, "sol": 0x25, "left": 0x25, "yukari": 0x26, "up": 0x26, "sag": 0x27, "right": 0x27, "asagi": 0x28, "down": 0x28,
+    **{f"f{i}": 0x6F + i for i in range(1, 12)}, **{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz0123456789"},
+}  # fmt: skip
+UZATILMIS = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2E}
+
+ARAYA_GIRDI = {"yapilmadi": "Kullanıcı bu sırada fareyi veya klavyeyi kendisi kullandı. Yeni görüntüye bak ve kaldığın yerden sürdür."}
+
+
+@dataclass(frozen=True)
+class Nesne:
+    """Ekranın bir noktasında veya odakta duran şey, Windows'un söylediği haliyle."""
+
+    ad: str = ""
+    tur: int = 0
+    sifre: bool = False
+    surec: str = ""  # program dosyası, küçük harf
+    pencere: int = 0
+    baslik: str = ""
+
+
+class Karisti(Exception):
+    """Kullanıcı fareyi aldı."""
+
+
+class Durdu(Exception):
+    """Durdurma istendi."""
+
+
+# -- denetim ------------------------------------------------------------------------------
+
+
+def kritik(*adlar: str) -> str:
+    """Geri dönüşü zor bir işin adı: ilk uyan. Uzun yazı düğme adı değil, içeriktir."""
+    return next((a for a in adlar if len(a) <= 60 and _KRITIK.search(sade(a))), "")
+
+
+def engel(n: Nesne) -> str:
+    if n.surec in UCBIRIM or n.surec == "explorer.exe" and sade(n.baslik) in ("calistir", "run") or "terminal" in sade(n.ad).split():
+        return "Komut satırı, Çalıştır penceresi ve sistem araçları kullanılamaz. Kullanıcıya bunu kendisinin yapması gerektiğini söyle."
+    return ""
+
+
+def yazi_engeli(n: Nesne, metin: str) -> str:
+    if n.tur in DUGME:
+        return "Burası yazı kutusu değil. Önce kutuya tıkla veya x ve y ver."
+    if n.sifre:
+        return "Burası şifre kutusu. Şifreyi yalnızca kullanıcı yazar; ona söyle ve bekle."
+    if numara_gizli_mi(metin):
+        return "Kart ve kimlik numarası yazılmaz. Kullanıcıya kendisinin yazmasını söyle."
+    if n.surec in KABUK and _KOMUT.search(metin) or re.match(r"\s*(javascript|data|file|vbscript):", metin, re.I):
+        return "Bu yazı bir komut çalıştırabilir, yazılmadı. Uygulama açmak için uygulama_ac aracını kullan."
+    return ""
+
+
+def tus_coz(tuslar: str) -> list[int]:
+    """'ctrl+s' -> tuş kodları. Bilinmeyen veya izin verilmeyen birleşim için boş."""
+    kodlar = [TUSLAR.get(sade(t) or t.strip(), 0) for t in tuslar.lower().split("+")]
+    degistiren = kodlar[:-1]
+    if not all(kodlar) or kodlar[-1] in (0x10, 0x11, 0x12) or any(k not in (0x10, 0x11, 0x12) for k in degistiren):
+        return []
+    if 0x11 in degistiren and (0x12 in degistiren or 0x10 in degistiren and kodlar[-1] in map(ord, "IJCK")):
+        return []  # ctrl+alt: sistem kısayolları; ctrl+shift+i/j/c/k: tarayıcının geliştirici konsolu
+    return [] if 0x10 in degistiren and kodlar[-1] == 0x2E else kodlar  # shift+delete kalıcı siler
+
+
+def tus_onayi(n: Nesne, kodlar: list[int]) -> str:
+    """Bu tuş bir şey gönderebilir veya silebilir mi? Kullanıcıya söylenecek özet."""
+    son = kodlar[-1]
+    if son == 0x2E and n.tur not in YAZI:
+        return f"“{n.baslik}” penceresinde seçili olan silinecek."
+    if son in (0x0D, 0x20) and n.tur in DUGME and kritik(n.ad):
+        return f"“{n.ad}” düğmesine basılacak."
+    if son == 0x0D and (0x11 in kodlar or _MESAJ.search(sade(f"{n.baslik} {n.surec.removesuffix('.exe')}")) or n.tur in YAZI and len(n.ad) <= 60 and _MESAJ_KUTUSU.search(sade(n.ad))):
+        return f"“{n.baslik}” penceresinde yazılan gönderilecek."
+    return ""
+
+
+# -- işlemler -----------------------------------------------------------------------------
+
+
+class EkranYok:
+    """Ekran kullanılamıyor (test veya başka işletim sistemi)."""
+
+    acik = False
+    durdu = ""
+
+    def ac(self) -> dict:
+        return {"hata": "Bu bilgisayarda ekran kullanılamıyor."}
+
+    def kapat(self, neden: str = "") -> None: ...
+
+    def vazgec(self) -> None: ...
+
+
+class Ekran(EkranYok):
+    """`aygit`: gerçek Windows ya da testlerdeki yerine geçen. Bütün işler tek iş parçacığında sırayla yapılır."""
+
+    def __init__(self, aygit, bizim: Callable[[int], bool] = lambda h: False, gizle: Callable[[], None] = lambda: None) -> None:
+        self.aygit, self.bizim, self.gizle = aygit, bizim, gizle
+        self.durunca: Callable[[str], None] = lambda neden: None  # kullanıcı Esc ile durdurunca
+        self.acik, self.durdu, self.birak = False, "", False
+        self.adim, self.son_is, self.son_el = 0, 0.0, 0.0
+        self.esc_bizden = 0.0  # Esc'e en son biz bastık
+        self.mesgul = False  # fareyi veya klavyeyi şu an biz kullanıyoruz
+        self.havuz = ThreadPoolExecutor(1, "ekran", aygit.baslat)
+        self.gozcu: threading.Thread | None = None
+
+    def ac(self) -> dict:
+        if self.aygit.kilitli():
+            return {"hata": "Bilgisayar kilitli, ekran görülemiyor. Kullanıcı kilidi açınca yeniden istesin."}
+        self.son_is = time.monotonic()
+        if not self.acik:
+            self.acik, self.durdu, self.adim, self.son_el = True, "", 0, 0.0
+            self.gozcu = threading.Thread(target=self._gozle, daemon=True, name="ekran-gozcu")
+            self.gozcu.start()
+        return {"ekran": "açık", "not": "Görüntü hemen ardından geliyor. Onu görmeden işlem yapma."}
+
+    def kapat(self, neden: str = "") -> None:
+        if self.acik:
+            self.acik, self.durdu = False, neden
+
+    def vazgec(self) -> None:
+        """Süren işlemi yarıda bırakır (kullanıcı sözünü kesti)."""
+        self.birak = True
+
+    def _gozle(self) -> None:
+        """Kullanıcının elini ve Esc'i izler, ekranın çevresine çerçeve çizer. Hangi tuşa basıldığına bakmaz, Esc dışında."""
+        a, esc_an, basili, kilit_bak = self.aygit, 0.0, False, 0.0
+        try:
+            with a.cerceve() as canlandir:
+                while self.acik and self.gozcu is threading.current_thread():
+                    canlandir()
+                    simdi = time.monotonic()
+                    if not self.mesgul and a.el_degdi():
+                        self.son_el = simdi
+                    if (esc := a.esc_basili()) and not basili and simdi - self.esc_bizden > 0.15:
+                        if simdi - esc_an < 1:
+                            self.kapat("Kullanıcı iki kez Esc'e basarak durdurdu.")
+                            self.durunca(self.durdu)
+                        esc_an = simdi
+                    basili = esc
+                    if simdi > kilit_bak:
+                        kilit_bak = simdi + 0.5
+                        if a.kilitli():
+                            self.kapat("Bilgisayar kilitlendiği için ekran kapandı.")
+                    if simdi - self.son_is > BOSTA_SN:
+                        self.kapat("Uzun süre işlem olmadığı için ekran kapandı.")
+                    time.sleep(0.02)
+        except Exception:  # gözcüsüz çalışma: durdurulamayan bir el olmasın
+            log.exception("Ekran gözcüsü durdu")
+            self.kapat("Bir sorun oldu, ekran kapatıldı.")
+
+    # Aşağıdakilerin hepsi havuzun tek iş parçacığında çalışır
+
+    def goruntu(self) -> bytes:
+        return self.aygit.goruntu()
+
+    def _yap(self, is_: Callable[[], dict]) -> dict:
+        if not self.acik:
+            return {"hata": self.durdu or "Ekran kapalı. Önce ekran_ac aracını çağır."}
+        if self.adim >= EN_COK_ADIM:
+            self.kapat("İş çok uzun sürdüğü için durduruldu.")
+            return {"hata": f"{EN_COK_ADIM} adımda bitmedi, durduruldu. Nerede kaldığını söyle, sürdüreyim mi diye sor."}
+        self.adim, self.birak, self.son_is = self.adim + 1, False, time.monotonic()
+        if time.monotonic() - self.son_el < EL_SN:
+            son = time.monotonic() + 8
+            while time.monotonic() - self.son_el < EL_SN and time.monotonic() < son and self.acik:
+                time.sleep(0.05)
+            return ARAYA_GIRDI if self.acik else {"hata": self.durdu}
+        return self._elle(is_)
+
+    def _elle(self, is_: Callable[[], dict]) -> dict:
+        self.mesgul = True
+        try:
+            return is_()
+        except Karisti:
+            self.son_el = time.monotonic()
+            return ARAYA_GIRDI
+        except Durdu:
+            return {"hata": self.durdu or "Kullanıcı araya girdi, işlem yarıda kaldı."}
+        finally:
+            self.aygit.birak()
+            self.mesgul, self.son_is = False, time.monotonic()
+
+    def _surer(self) -> None:
+        if not self.acik or self.birak or self.aygit.esc_basili():
+            raise Durdu
+
+    def _nokta(self, x: float, y: float) -> tuple[int, int]:
+        en, boy = self.aygit.boyut()
+        return min(en - 1, max(0, round(x / 1000 * en))), min(boy - 1, max(0, round(y / 1000 * boy)))
+
+    def _engel(self, n: Nesne) -> str:
+        return "Asistan'ın kendi penceresine dokunulamaz. Onayı yalnızca kullanıcı verir." if self.bizim(n.pencere) else engel(n)
+
+    def _git(self, x: int, y: int) -> None:
+        """Fareyi gözle izlenebilecek hızda götürür. Yolda kullanıcı fareyi oynatırsa bırakır."""
+        (x0, y0), adim = self.aygit.konum(), 8
+        for i in range(1, adim + 1):
+            self._surer()
+            t = i / adim
+            t = t * t * (3 - 2 * t)
+            hx, hy = round(x0 + (x - x0) * t), round(y0 + (y - y0) * t)
+            self.aygit.tasi(hx, hy)
+            time.sleep(0.012)
+            sx, sy = self.aygit.konum()
+            if abs(sx - hx) + abs(sy - hy) > 12:
+                raise Karisti
+
+    def _bas(self, x: int, y: int, tur: str) -> None:
+        self._git(x, y)
+        for _ in range(2 if tur == "cift" else 1):
+            for basili in (True, False):
+                self.aygit.dugme("sag" if tur == "sag" else "sol", basili)
+                time.sleep(0.03)
+
+    def _onayli(self, n: Nesne, bak: Callable[[], Nesne], is_: Callable[[], dict]) -> Callable[[], dict]:
+        """Onaydan sonra yapılacak iş. Bu arada ekran değiştiyse basmaz."""
+
+        def yap() -> dict:
+            if not self.acik:
+                return {"hata": "Ekran bu arada kapandı, hiçbir şey yapılmadı."}
+            self.gizle()
+            self.aygit.one(n.pencere)
+            time.sleep(0.2)
+            simdi = bak()
+            if (simdi.ad, simdi.pencere) != (n.ad, n.pencere):
+                return {"hata": "Ekran bu arada değişti, basılmadı. Yeniden bakıp gerekirse yeniden onay iste."}
+            return self._elle(is_)
+
+        return lambda: self.havuz.submit(yap).result(8)
+
+    def tikla(self, x: float, y: float, hedef: str, tur: str = "sol") -> dict:
+        def is_() -> dict:
+            px, py = self._nokta(x, y)
+            n = self.aygit.nesne(px, py)
+            if neden := self._engel(n):
+                return {"hata": neden}
+
+            def bas() -> dict:
+                self._bas(px, py, tur)
+                return {"tiklandi": n.ad[:80] or hedef}
+
+            # Windows sayfanın içini söyleyemiyorsa (yalnız "belge" diyorsa) modelin söylediği ada bakılır
+            if tur != "sag" and n.tur != KUTU and (ad := kritik(*(() if n.tur == BELGE else (n.ad,)), hedef)):
+                return {"ozet": f"“{ad}” düğmesine basılacak ({n.baslik[:60]}).", "dugme": "Evet, bas", "yap": self._onayli(n, lambda: self.aygit.nesne(px, py), bas)}
+            return bas()
+
+        return self._yap(is_)
+
+    def yaz(self, metin: str, x: float | None = None, y: float | None = None, yerine: bool = False) -> dict:
+        def is_() -> dict:
+            if x is not None and y is not None:
+                px, py = self._nokta(x, y)
+                if neden := self._engel(self.aygit.nesne(px, py)):
+                    return {"hata": neden}
+                self._bas(px, py, "sol")
+                time.sleep(0.15)
+            n = self.aygit.odak()
+            if neden := self._engel(n) or yazi_engeli(n, metin):
+                return {"hata": neden}
+            if yerine:
+                self.aygit.tus([0x11, 0x41])
+            for i, satir in enumerate(metin.replace("\r", "").split("\n")):
+                if i:
+                    self.aygit.tus([0x10, 0x0D])  # yalnız Enter, mesajlaşmada gönderir
+                for j in range(0, len(satir), 6):
+                    self._surer()
+                    self.aygit.harf(satir[j : j + 6])
+                    time.sleep(0.01)
+            return {"yazildi": True, "kutu": n.ad[:80]}
+
+        return self._yap(is_)
+
+    def tus(self, tuslar: str) -> dict:
+        def is_() -> dict:
+            if not (kodlar := tus_coz(tuslar)):
+                return {"hata": "Bu tuş birleşimi kullanılamaz."}
+            n = self.aygit.odak()
+            if neden := self._engel(n):
+                return {"hata": neden}
+
+            def bas() -> dict:
+                if 0x1B in kodlar:
+                    self.esc_bizden = time.monotonic()
+                self.aygit.tus(kodlar)
+                return {"basildi": tuslar}
+
+            if ozet := tus_onayi(n, kodlar):
+                return {"ozet": ozet, "dugme": "Evet, yap", "yap": self._onayli(n, self.aygit.odak, bas)}
+            return bas()
+
+        return self._yap(is_)
+
+    def kaydir(self, x: float, y: float, yon: str, adet: int = 5) -> dict:
+        def is_() -> dict:
+            px, py = self._nokta(x, y)
+            if neden := self._engel(self.aygit.nesne(px, py)):
+                return {"hata": neden}
+            self._git(px, py)
+            for _ in range(min(20, max(1, adet))):
+                self._surer()
+                self.aygit.teker(120 if yon == "yukari" else -120)
+                time.sleep(0.02)
+            return {"kaydirildi": yon}
+
+        return self._yap(is_)
+
+    def surukle(self, x: float, y: float, x2: float, y2: float, hedef: str) -> dict:
+        def is_() -> dict:
+            (ax, ay), (bx, by) = self._nokta(x, y), self._nokta(x2, y2)
+            n, varis = self.aygit.nesne(ax, ay), self.aygit.nesne(bx, by)
+            if neden := self._engel(n) or self._engel(varis):
+                return {"hata": neden}
+            if _COP.search(sade(f"{varis.ad} {varis.baslik} {hedef}")):
+                return {"hata": "Çöpe sürüklenmez. Dosya silmek için dosya_sil aracını kullan."}
+            self._git(ax, ay)
+            self.aygit.dugme("sol", True)  # yarıda kalırsa `birak` düğmeyi bırakır
+            time.sleep(0.08)
+            self._git(bx, by)
+            time.sleep(0.08)
+            self.aygit.dugme("sol", False)
+            return {"suruklendi": n.ad[:80] or hedef}
+
+        return self._yap(is_)
+
+    def bekle(self, saniye: float) -> dict:
+        def is_() -> dict:
+            son = time.monotonic() + min(5.0, max(0.5, saniye))
+            while time.monotonic() < son:
+                self._surer()
+                time.sleep(0.05)
+            return {"beklendi": True}
+
+        return self._yap(is_)
+
+
+# -- Windows ------------------------------------------------------------------------------
+
+
+class _Fare(ctypes.Structure):
+    _fields_ = [("x", w.LONG), ("y", w.LONG), ("veri", w.DWORD), ("bayrak", w.DWORD), ("zaman", w.DWORD), ("ek", ctypes.c_void_p)]
+
+
+class _Tus(ctypes.Structure):
+    _fields_ = [("kod", w.WORD), ("harf", w.WORD), ("bayrak", w.DWORD), ("zaman", w.DWORD), ("ek", ctypes.c_void_p)]
+
+
+class _Girdi(ctypes.Structure):
+    class _Biri(ctypes.Union):
+        _fields_ = [("fare", _Fare), ("tus", _Tus)]
+
+    _anonymous_ = ("biri",)
+    _fields_ = [("tur", w.DWORD), ("biri", _Biri)]
+
+
+class _SonGirdi(ctypes.Structure):
+    _fields_ = [("boyut", w.UINT), ("an", w.DWORD)]
+
+
+class _Nitelik(ctypes.Structure):  # GDI+ EncoderParameter
+    _fields_ = [("kimlik", ctypes.c_byte * 16), ("sayi", w.ULONG), ("tur", w.ULONG), ("deger", ctypes.c_void_p)]
+
+
+class _Ayar(ctypes.Structure):  # GDI+ EncoderParameters
+    _fields_ = [("adet", w.UINT), ("biri", _Nitelik)]
+
+
+class Windows:
+    """Birincil ekran, fare, klavye. `cerceve`, `el_degdi` ve `esc_basili` gözcüden, gerisi ekran iş parçacığından çağrılır."""
+
+    def __init__(self) -> None:
+        from ada import _kitapliklar
+
+        self.u, self.g, self.p = _kitapliklar()
+        u, g = self.u, self.g
+        u.WindowFromPoint.argtypes, u.WindowFromPoint.restype = [w.POINT], ctypes.c_void_p
+        u.GetAncestor.argtypes, u.GetAncestor.restype = [ctypes.c_void_p, w.UINT], ctypes.c_void_p
+        u.GetForegroundWindow.restype = ctypes.c_void_p
+        u.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        u.GetWindowTextW.argtypes = [ctypes.c_void_p, w.LPWSTR, ctypes.c_int]
+        u.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        u.SendInput.argtypes = [w.UINT, ctypes.c_void_p, ctypes.c_int]
+        g.BitBlt.argtypes = [ctypes.c_void_p, *[ctypes.c_int] * 4, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, w.DWORD]
+        self.uia = self.gezgin = self.nokta = None
+        self.basili = False
+        self.bizden, self.gorulen = 0, None  # bizim ürettiğimiz ve gözcünün gördüğü son girdinin anı
+
+    def baslat(self) -> None:
+        import comtypes.client
+
+        self.u.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+        comtypes.CoInitialize()
+        comtypes.client.GetModule("UIAutomationCore.dll")
+        from comtypes.gen import UIAutomationClient as c
+
+        self.uia = comtypes.client.CreateObject("{e22ad333-b25f-460c-83d0-0581107395c9}", interface=c.IUIAutomation2)  # CUIAutomation8
+        self.uia.ConnectionTimeout = self.uia.TransactionTimeout = 1500  # donmuş bir uygulama bizi bekletmesin
+        self.gezgin, self.nokta = self.uia.ControlViewWalker, c.tagPOINT
+
+    def boyut(self) -> tuple[int, int]:
+        return self.u.GetSystemMetrics(0), self.u.GetSystemMetrics(1)
+
+    def kilitli(self) -> bool:
+        t, p, n = ctypes.WinDLL("wtsapi32"), ctypes.POINTER(w.DWORD)(), w.DWORD()
+        t.WTSQuerySessionInformationW.argtypes = [ctypes.c_void_p, w.DWORD, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+        t.WTSFreeMemory.argtypes = [ctypes.c_void_p]
+        if not t.WTSQuerySessionInformationW(None, 0xFFFFFFFF, 25, ctypes.byref(p), ctypes.byref(n)):  # WTSSessionInfoEx
+            return False
+        try:
+            return n.value >= 20 and p[4] == 0  # SessionFlags: 0 kilitli, 1 açık
+        finally:
+            t.WTSFreeMemory(p)
+
+    def goruntu(self) -> bytes:
+        """Birincil ekranın JPEG'i. Diske yazılmaz."""
+        from ada import _Baslat, _Yuzey
+
+        u, g, p = self.u, self.g, self.p
+        en, boy = self.boyut()
+        yen, yboy = min(en, GENISLIK), round(boy * min(1, GENISLIK / en))
+        jeton, ekran = ctypes.c_void_p(), u.GetDC(None)
+        p.GdiplusStartup(ctypes.byref(jeton), ctypes.byref(_Baslat(1)), None)
+        buyuk = _Yuzey(u, g, p, en, boy)
+        kucuk, cizer, akis = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        s = ctypes.WinDLL("shlwapi")
+        s.SHCreateMemStream.restype = ctypes.c_void_p
+        for f in (s.IStream_Reset, s.IStream_Size, s.IStream_Read):
+            f.argtypes = [ctypes.c_void_p] + ([] if f is s.IStream_Reset else [ctypes.c_void_p] if f is s.IStream_Size else [ctypes.c_void_p, w.ULONG])
+        try:
+            if not g.BitBlt(buyuk.dc, 0, 0, en, boy, ekran, 0, 0, 0x00CC0020):
+                raise OSError("Ekran görüntüsü alınamadı")
+            kaynak = ctypes.c_void_p()  # saydamlık bilgisini yok say: ekrandan gelen değer 0 olabilir
+            p.GdipCreateBitmapFromScan0(en, boy, en * 4, 0x22009, buyuk.bit, ctypes.byref(kaynak))
+            p.GdipCreateBitmapFromScan0(yen, yboy, 0, 0x21808, None, ctypes.byref(kucuk))
+            p.GdipGetImageGraphicsContext(kucuk, ctypes.byref(cizer))
+            p.GdipSetInterpolationMode(cizer, 7)
+            p.GdipDrawImageRectI(cizer, kaynak, 0, 0, yen, yboy)
+            p.GdipDisposeImage(kaynak)
+            nitelik = w.ULONG(80)
+            jpeg = (ctypes.c_byte * 16).from_buffer_copy(bytes.fromhex("01f47c55041ad3119a730000f81ef32e"))
+            ayar = _Ayar(1, _Nitelik((ctypes.c_byte * 16).from_buffer_copy(bytes.fromhex("b5e45b1d4afa2d459cdd5db35105e7eb")), 1, 4, ctypes.cast(ctypes.byref(nitelik), ctypes.c_void_p)))
+            akis = ctypes.c_void_p(s.SHCreateMemStream(None, 0))
+            if p.GdipSaveImageToStream(kucuk, akis, ctypes.byref(jpeg), ctypes.byref(ayar)):
+                raise OSError("Ekran görüntüsü sıkıştırılamadı")
+            boyut = ctypes.c_uint64()
+            s.IStream_Reset(akis)
+            s.IStream_Size(akis, ctypes.byref(boyut))
+            veri = ctypes.create_string_buffer(boyut.value)
+            s.IStream_Read(akis, veri, boyut.value)
+            return veri.raw
+        finally:
+            if akis.value:  # IUnknown::Release
+                ctypes.WINFUNCTYPE(w.ULONG)(2, "Release")(akis)
+            p.GdipDeleteGraphics(cizer)
+            p.GdipDisposeImage(kucuk)
+            buyuk.kapat()
+            u.ReleaseDC(None, ekran)
+            p.GdiplusShutdown(jeton)
+
+    def _nesne(self, h: int | None, bul: Callable) -> Nesne:
+        u, pid = self.u, w.DWORD()
+        h = u.GetAncestor(h, 2) or h or 0
+        baslik = ctypes.create_unicode_buffer(256)
+        u.GetWindowTextW(h, baslik, 256)
+        u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        ad, tur, sifre = "", 0, False
+        try:
+            e = bul()
+            tur, sifre = e.CurrentControlType, bool(e.CurrentIsPassword)
+            for _ in range(4):  # düğmenin içindeki yazı veya simge gelmiş olabilir: düğmenin kendisine çık
+                if not e:
+                    break
+                t, a = e.CurrentControlType, (e.CurrentName or "").strip()
+                if t in DUGME and a:
+                    ad, tur = a, t
+                    break
+                ad = ad or a
+                if tur in YAZI:
+                    break
+                e = self.gezgin.GetParentElement(e)
+        except Exception as hata:  # COMError: uygulama yanıt vermiyor veya nesne kayboldu
+            log.info("Ekrandaki nesne okunamadı: %s", type(hata).__name__)
+        return Nesne(ad, tur, sifre, _program(pid.value), h, baslik.value)
+
+    def nesne(self, x: int, y: int) -> Nesne:
+        return self._nesne(self.u.WindowFromPoint(w.POINT(x, y)), lambda: self.uia.ElementFromPoint(self.nokta(x, y)))
+
+    def odak(self) -> Nesne:
+        return self._nesne(self.u.GetForegroundWindow(), self.uia.GetFocusedElement)
+
+    def one(self, h: int) -> None:
+        self.u.SetForegroundWindow(h)
+
+    def _yolla(self, *girdiler: _Girdi) -> None:
+        dizi = (_Girdi * len(girdiler))(*girdiler)
+        gitti = self.u.SendInput(len(girdiler), dizi, ctypes.sizeof(_Girdi))
+        self.bizden = ctypes.windll.kernel32.GetTickCount() & 0xFFFFFFFF
+        if gitti != len(girdiler):
+            raise OSError("Windows fare veya klavye işlemini kabul etmedi")
+
+    def konum(self) -> tuple[int, int]:
+        n = w.POINT()
+        self.u.GetCursorPos(ctypes.byref(n))
+        return n.x, n.y
+
+    def tasi(self, x: int, y: int) -> None:
+        en, boy = self.boyut()
+        self._yolla(_Girdi(0, fare=_Fare(round(x * 65535 / (en - 1)), round(y * 65535 / (boy - 1)), 0, 0x8001)))
+
+    def dugme(self, hangi: str, basili: bool) -> None:
+        self._yolla(_Girdi(0, fare=_Fare(0, 0, 0, {("sol", True): 2, ("sol", False): 4, ("sag", True): 8, ("sag", False): 16}[hangi, basili])))
+        self.basili = basili and hangi == "sol"
+
+    def birak(self) -> None:
+        if self.basili:
+            self.dugme("sol", False)
+
+    def teker(self, miktar: int) -> None:
+        self._yolla(_Girdi(0, fare=_Fare(0, 0, miktar & 0xFFFFFFFF, 0x0800)))
+
+    def tus(self, kodlar: list[int]) -> None:
+        bas = [_Girdi(1, tus=_Tus(k, 0, 1 if k in UZATILMIS else 0)) for k in kodlar]
+        self._yolla(*bas, *[_Girdi(1, tus=_Tus(k, 0, 3 if k in UZATILMIS else 2)) for k in reversed(kodlar)])
+
+    def harf(self, metin: str) -> None:
+        birimler = memoryview(metin.encode("utf-16-le")).cast("H")
+        self._yolla(*[_Girdi(1, tus=_Tus(0, b, 4 | birak)) for b in birimler for birak in (0, 2)])
+
+    def el_degdi(self) -> bool:
+        """Bizim ürettiklerimizden sonra başka bir fare veya klavye hareketi oldu mu?"""
+        s = _SonGirdi(ctypes.sizeof(_SonGirdi))
+        self.u.GetLastInputInfo(ctypes.byref(s))
+        yeni, self.gorulen = self.gorulen not in (None, s.an), s.an
+        return yeni and 40 < ((s.an - self.bizden) & 0xFFFFFFFF) < 0x80000000
+
+    def esc_basili(self) -> bool:
+        return bool(self.u.GetAsyncKeyState(0x1B) & 0x8000)
+
+    def cerceve(self):
+        return _Cerceve(self.u, self.g, self.p)
+
+
+class _Cerceve:
+    """Asistan ekranı görürken ekranın çevresindeki turkuaz çizgi. Tıklamalar içinden geçer."""
+
+    def __init__(self, u, g, p) -> None:
+        self.u, self.g, self.p = u, g, p
+        self.jeton, self.pencereler, self.ileti = ctypes.c_void_p(), [], w.MSG()
+
+    def __enter__(self) -> Callable[[], None]:
+        from ada import _Baslat, _Yuzey
+
+        u, p = self.u, self.p
+        u.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+        p.GdiplusStartup(ctypes.byref(self.jeton), ctypes.byref(_Baslat(1)), None)
+        en, boy, k = u.GetSystemMetrics(0), u.GetSystemMetrics(1), max(3, round(3 * u.GetDpiForSystem() / 96))
+        for x, y, ge, yu in ((0, 0, en, k), (0, boy - k, en, k), (0, k, k, boy - 2 * k), (en - k, k, k, boy - 2 * k)):
+            h = u.CreateWindowExW(0x080800A8, "Static", "Asistan ekran çerçevesi", 0x80000000, x, y, ge, yu, None, None, None, None)
+            yuzey = _Yuzey(u, self.g, p, ge, yu)
+            p.GdipGraphicsClear(yuzey.cs, w.DWORD(0xFF2DD4BF))
+            p.GdipFlush(yuzey.cs, 1)
+            yuzey.bas(h, x, y)
+            yuzey.kapat()
+            u.ShowWindow(h, 4)  # SHOWNOACTIVATE
+            self.pencereler.append(h)
+        return self._canlandir
+
+    def _canlandir(self) -> None:
+        while self.u.PeekMessageW(ctypes.byref(self.ileti), None, 0, 0, 1):
+            self.u.DispatchMessageW(ctypes.byref(self.ileti))
+
+    def __exit__(self, *_) -> None:
+        for h in self.pencereler:
+            self.u.DestroyWindow(h)
+        self.p.GdiplusShutdown(self.jeton)
+
+
+def _program(pid: int) -> str:
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype, k.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+    k.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, w.DWORD, w.LPWSTR, ctypes.c_void_p]
+    if not (surec := k.OpenProcess(0x1000, False, pid)):  # QUERY_LIMITED_INFORMATION
+        return ""
+    try:
+        yol, n = ctypes.create_unicode_buffer(1024), w.DWORD(1024)
+        return os.path.basename(yol.value).lower() if k.QueryFullProcessImageNameW(surec, 0, yol, ctypes.byref(n)) else ""
+    finally:
+        k.CloseHandle(surec)

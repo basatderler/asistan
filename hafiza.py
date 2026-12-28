@@ -15,8 +15,10 @@ EN_COK = 100
 
 def gizli_mi(bilgi: str) -> bool:
     """Şifre, kart veya kimlik numarasına benziyor mu? Telefon numarası serbest."""
-    if re.search(r"\b(sifre\w*|parola\w*|pin|cvv|cvc)\b", sade(bilgi)):
-        return True
+    return bool(re.search(r"\b(sifre\w*|parola\w*|pin|cvv|cvc)\b", sade(bilgi))) or numara_gizli_mi(bilgi)
+
+
+def numara_gizli_mi(bilgi: str) -> bool:
     sayilar = [re.sub(r"\D", "", s) for s in re.findall(r"\d[\d .-]{8,}\d", bilgi)]
     return any(len(s) >= 13 or (len(s) == 11 and s[0] != "0") for s in sayilar)
 

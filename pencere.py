@@ -44,6 +44,9 @@ class PencereYok:
 
     def gizle(self) -> None: ...
 
+    def bizim(self, h: int) -> bool:
+        return False
+
 
 class Pencere(PencereYok):
     def __init__(self, adres: str, profil: Path, ek: tuple[str, ...] = ()) -> None:
@@ -64,14 +67,22 @@ class Pencere(PencereYok):
             u.GetClassNameW(h, ad, 64)
             if ad.value == SINIF:
                 u.GetWindowTextW(h, ad, 64)
-                pid = w.DWORD()
-                u.GetWindowThreadProcessId(h, ctypes.byref(pid))
-                if (u.IsWindowVisible(h) or ad.value == BASLIK) and str(self.profil) in _komut_satiri(pid.value):
+                if (u.IsWindowVisible(h) or ad.value == BASLIK) and str(self.profil) in _komut_satiri(self._surec(h)):
                     bulunan.append(h)
             return True
 
         u.EnumWindows(gor, 0)
         return bulunan[0] if bulunan else None
+
+    def _surec(self, h: int) -> int:
+        pid = w.DWORD()
+        self.u.GetWindowThreadProcessId(w.HWND(h), ctypes.byref(pid))
+        return pid.value
+
+    def bizim(self, h: int) -> bool:
+        """Asistan'ın kendi penceresi veya baloncuğu mu? Model, kendi sorduğu onaya kendisi basamasın."""
+        pid = self._surec(h)
+        return pid == os.getpid() or str(self.profil) in _komut_satiri(pid)
 
     def bak(self) -> bool:
         """Pencere yoksa görünmez olarak açar. True: az önce kapatılmış."""
