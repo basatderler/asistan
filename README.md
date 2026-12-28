@@ -1,15 +1,35 @@
 # Asistan
 
-Türkçe sesli asistan. Ekranın üstündeki dinamik adada (WinRust) yaşar, Gemini Live ile konuşur.
+Windows için Türkçe sesli asistan. Gemini Live ile konuşur; uygulama ve dosya açar, hatırlatıcı kurar, internette arar, izin verirsen ekranı görüp fare ve klavyeyi kullanır. Telefondan da kullanılabilir.
+
+*A Turkish-speaking voice assistant for Windows, built on Gemini Live, with an Android companion app. The interface and docs are in Turkish.*
+
+**[Son sürümü indir](https://github.com/basatderler/asistan/releases/latest)**
 
 https://github.com/user-attachments/assets/0e25c161-0081-40d5-a16e-ee265cff97f6
 
 41 saniyelik tanıtım. Oynatıcı sessiz başlar, sesini hoparlör simgesinden aç. Görüntüdeki masaüstü, kişiler ve iletiler uydurmadır.
 
-- **Aç:** `Asistan` kısayoluna (veya `Asistan.cmd`) çift tıkla. İlk açılışta Gemini anahtarını pencereye gir. Zaten çalışıyorsa kısayol penceresini gösterir.
+## Kurulum
+
+**Bilgisayar** (Windows 10 veya 11, 64 bit)
+
+1. [Son sürümden](https://github.com/basatderler/asistan/releases/latest) `Asistan-Kurulum-….exe` dosyasını indirip çalıştır. Yönetici izni istemez.
+2. Dosya dijital imzalı olmadığı için Windows "bilgisayarınızı korudu" diyebilir: **Ek bilgi > Yine de çalıştır**. Dosyanın bozulmadığını sürümdeki `SHA256SUMS.txt` ile denetleyebilirsin.
+3. [Google AI Studio](https://aistudio.google.com/apikey)'dan bir Gemini anahtarı al, ilk açılışta pencereye gir.
+
+Google Chrome gerekir; yoksa pencere varsayılan tarayıcıda sıradan bir sekme olarak açılır ve gizlenemez. WinRust kuruluysa Asistan onun dinamik adasında yaşar, değilse baloncuk ekranın üst ortasında çıkar.
+
+**Telefon** (isteğe bağlı, Android 12 veya üstü): aynı sayfadaki `Asistan-….apk` dosyasını kur, sonra [telefondan kullan](#kullanım) adımlarını izle.
+
+**Kaldırma:** Ayarlar > Uygulamalar > Asistan. Ayarların, hafızan ve konuşma günlüğün `%USERPROFILE%\.asistan` klasöründe, anahtarın Kimlik Bilgileri Yöneticisi'nde (`asistan-gemini`) kalır; istemezsen onları da sil.
+
+## Kullanım
+
+- **Aç:** Başlat menüsünden Asistan'ı aç. Zaten çalışıyorsa penceresini gösterir.
 - **Konuş:** Düğmeye, Boşluk'a veya her yerden Ctrl+Alt+Boşluk'a bas.
 - **Adıyla uyandır:** “Asistan” deyince uyan seçeneğini aç, sonra "Asistan, bugün hava nasıl?" de. 15 saniye sessizlikten sonra yeniden adını bekler. Beklerken ses yalnızca bu bilgisayarda dinlenir, Google'a gitmez.
-- **Bilgisayarla birlikte başlar:** Başlangıç klasöründeki `Asistan` kısayolu (`sunucu.py --kucuk`) programı penceresini göstermeden açar. İstemezsen Görev Yöneticisi > Başlangıç uygulamaları'ndan kapat.
+- **Bilgisayarla birlikte başlar:** Kurulumda işaretliyse penceresini göstermeden açılır. İstemezsen Görev Yöneticisi > Başlangıç uygulamaları'ndan kapat.
 - **Ada:** Soldaki turkuaz nokta "Asistan" denmesini beklediğini gösterir. Dinlerken renkler salınır, duyduğu söz ve cevabı adanın altındaki baloncukta çıkar. Baloncuğa sol tık pencereyi açar, sağ tık baloncuğu kapatır.
 - **Pencere:** "Pencereni aç" de, baloncuğa tıkla veya kısayola bas. Pencereyi kapatınca program durmaz: mikrofon Chrome'da olduğu için yerine görünmez bir pencere açılır. Alarm çalınca pencere kendiliğinden gelir.
 - **Ekranı kullandır:** Pencereden “Ekranımı görüp kullanabilsin” seçeneğini aç, sonra "Not Defteri'ne şunu yaz", "bu listede kahveyi işaretle" gibi iste. Ekrana yalnızca sen isteyince bakar; o sırada ekranın çevresi turkuaz olur.
@@ -27,6 +47,33 @@ https://github.com/user-attachments/assets/0e25c161-0081-40d5-a16e-ee265cff97f6
   - Ekran uyumuşsa veya dizüstünün kapağı kapalıysa Asistan ekranı uyandırır; etkin ekran yoksa RustDesk'in kurduğu sanal ekranı takar, iş bitip telefon ayrılınca çıkarır. Telefon bağlıyken (ekran izni açıksa) bilgisayar uyumaz ve kendiliğinden kilitlenmez.
   - Windows gerçekten kilitlenmişse (parola istiyorsa) ekran kullanılamaz, konuşma çalışır. Kilidi RustDesk ile açıp devam edebilirsin.
 - **Tamamen kapat:** Penceredeki **Tamamen kapat** düğmesi. Yeniden açılana kadar hatırlatıcılar da çalmaz.
+
+## Gizlilik
+
+- Konuşurken sesin, ekranı kullandırırken ekran görüntüleri Google'ın Gemini hizmetine gider. "Asistan" denmesi beklenirken ses bilgisayardan çıkmaz.
+- Ayarlar, hatırlatıcılar, hafıza ve konuşma günlüğü yalnızca bilgisayarında, `%USERPROFILE%\.asistan` klasöründe durur. Gemini anahtarı Windows Kimlik Bilgileri Yöneticisi'ndedir.
+- Hava durumu, döviz kuru ve arama için sorgular ilgili internet hizmetlerine gider.
+
+## Kaynaktan çalıştırma
+
+[uv](https://docs.astral.sh/uv/) ve Google Chrome gerekir.
+
+```powershell
+git clone https://github.com/basatderler/asistan.git
+cd asistan
+uv sync
+.\Asistan.cmd
+```
+
+- **Uyandırma sözü:** [vosk-model-small-tr-0.3](https://alphacephei.com/vosk/models) (Apache 2.0) içeriğini `%USERPROFILE%\.asistan\model` klasörüne koy. Yoksa uyandırma kapalı kalır, "dur" da yalnızca Google'ın yazıya dökmesinden anlaşılır. Kurulum dosyası modeli yanında getirir.
+- **Bilgisayarla birlikte başlatma:** `powershell -ExecutionPolicy Bypass -File otomatik-baslat.ps1` bir oturum açma görevi kurar, sonuna `-Kaldir` eklenirse kaldırır.
+- **Test:** `uv run pytest`
+- **Kurulum dosyası:** `powershell -ExecutionPolicy Bypass -File paket\paketle.ps1`, çıktı `dist` klasöründe. [Inno Setup 6](https://jrsoftware.org/isinfo.php) ve ses modeli gerekir.
+- **Telefon uygulaması:** `android` klasöründe `gradlew :app:testDebugUnitTest :app:assembleRelease`, çıktı `app/build/outputs/apk/release/app-release.apk`. İmza için `android/asistan.jks` ve `android/keystore.properties` gerekir; ikisi de depoda yok, yedeğini ayrı sakla. Kaybolursa telefondaki uygulama güncellenemez, kaldırılıp yeniden kurulur. `-Pdeneme` yalnızca öykünücü içindir, telefona o sürümü kurma.
+- **Model:** Gemini modeli `ASISTAN_MODEL` ortam değişkeniyle değiştirilebilir.
+- **Dallar:** Geliştirme `develop` dalında yapılır, `main` her zaman yayımlanan son sürümdür. Sürümler `v1.0.0` biçiminde etiketlenir.
+
+### Dosyalar
 
 | Dosya | İşi |
 |---|---|
@@ -46,8 +93,9 @@ https://github.com/user-attachments/assets/0e25c161-0081-40d5-a16e-ee265cff97f6
 | `web/` | Pencere: mikrofon, hoparlör, yazılar, alarm sesi, 20 cümlelik test |
 | `android/` | Telefon uygulaması (Kotlin, Compose) |
 | `tests/` | `uv run pytest` (Chrome gerekir) |
+| `otomatik-baslat.ps1` | Kaynaktan çalıştıranlar için oturum açma görevi |
+| `paket/` | Kurulum dosyasının tarifi (PyInstaller, Inno Setup) |
 
-Anahtar Windows Kimlik Bilgileri Yöneticisi'nde (`asistan-gemini`); ayarlar, hatırlatıcılar, hafıza ve konuşma günlüğü `%USERPROFILE%\.asistan` klasöründe durur.
-Model `ASISTAN_MODEL` ortam değişkeniyle değiştirilebilir.
-Uyandırma için [vosk-model-small-tr-0.3](https://alphacephei.com/vosk/models) (Apache 2.0) içeriği `%USERPROFILE%\.asistan\model` klasöründe olmalı. Yoksa uyandırma kapalı kalır, "dur" da yalnızca Google'ın yazıya dökmesinden anlaşılır.
-Telefon uygulaması: `android` klasöründe `gradlew :app:testDebugUnitTest :app:assembleRelease`, çıktı `app/build/outputs/apk/release/app-release.apk`. İmza için `android/asistan.jks` ve `android/keystore.properties` gerekir; ikisi de depoda yok, yedeğini ayrı sakla. Kaybolursa telefondaki uygulama güncellenemez, kaldırılıp yeniden kurulur. `-Pdeneme` yalnızca öykünücü içindir, telefona o sürümü kurma.
+## Lisans
+
+[MIT](LICENSE). Kurulum dosyasındaki diğer bileşenler: [UCUNCU_TARAF.md](UCUNCU_TARAF.md).
