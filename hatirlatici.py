@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-import json
+import logging
 import re
 from calendar import monthrange
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
+
+import kayit
 
 GUNLER = ("Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar")
 TEKRARLAR = {  # o gün çalar mı? `asil`: dizinin kurulduğu zaman
@@ -17,6 +19,7 @@ TEKRARLAR = {  # o gün çalar mı? `asil`: dizinin kurulduğu zaman
     "her_hafta": lambda an, asil: an.weekday() == asil.weekday(),
     "her_ay": lambda an, asil: an.day == min(asil.day, monthrange(an.year, an.month)[1]),  # 31'i olmayan ayda son gün
 }
+log = logging.getLogger("asistan")
 
 
 def _sade(s: str) -> str:
@@ -78,27 +81,23 @@ def tekrar_soyle(h: dict) -> str:
     return {"her_gun": "her gün", "hafta_ici": "hafta içi her gün", "hafta_sonu": "hafta sonu her gün", "her_hafta": f"her {GUNLER[asil.weekday()]}", "her_ay": f"her ayın {asil.day}'{ek}"}[h["tekrar"]] + saat
 
 
-class Hatirlaticilar:
-    def __init__(self, yol: Path, degisti: Callable[[], None] = lambda: None) -> None:
-        self.yol, self.degisti = yol, degisti
-        try:
-            self.liste: list[dict] = [h for h in json.loads(yol.read_text(encoding="utf-8")) if datetime.fromisoformat(h["zaman"]) and h["no"]]
-            for h in self.liste:
-                h["caliyor"] = False  # çalarken kapanmış: `zamani_gelen` pencereyi göstererek ve geciktiyse söyleyerek yeniden başlatır
-                if h.get("tekrar") not in [*TEKRARLAR]:
-                    h.pop("tekrar", None)
-                else:
-                    datetime.fromisoformat(h.setdefault("asil", h["zaman"]))
-        except (OSError, ValueError, KeyError, TypeError):
-            self.liste = []
+class Hatirlaticilar(kayit.Liste):
+    def duzelt(self, k: dict) -> dict:
+        if datetime.fromisoformat(k["zaman"]).tzinfo:  # yerel saatle karşılaştırılamaz: bütün alarmları durdururdu
+            raise ValueError("saat dilimi")
+        h = {**k, "no": int(k["no"]), "metin": str(k.get("metin") or "Hatırlatma"), "alarm": k.get("alarm") is True, "caliyor": False}  # çalarken kapandıysa yeniden çalmaya başlar
+        if h.get("tekrar") not in [*TEKRARLAR]:
+            h.pop("tekrar", None)
+        else:
+            try:
+                datetime.fromisoformat(h["asil"])
+            except (ValueError, KeyError, TypeError):
+                h["asil"] = h["zaman"]
+        return h
 
     def _kaydet(self) -> None:
         self.liste.sort(key=lambda h: h["zaman"])
-        self.yol.parent.mkdir(parents=True, exist_ok=True)
-        gecici = self.yol.with_suffix(".yeni")  # yarıda kesilirse eski liste kalsın
-        gecici.write_text(json.dumps(self.liste, ensure_ascii=False, indent=2), encoding="utf-8")
-        gecici.replace(self.yol)
-        self.degisti()
+        super()._kaydet()
 
     def kur(self, metin: str, alarm: bool = False, tekrar: str = "", **ne_zaman: object) -> dict:
         simdi = datetime.now()
@@ -183,5 +182,13 @@ class Hatirlaticilar:
                 h.update(zaman=an.isoformat(timespec="seconds"), caliyor=True, gecikti=simdi - an > timedelta(minutes=2))
                 yeni = True
         if yeni:
-            self._kaydet()
+            self.liste.sort(key=lambda h: h["zaman"])
+        if self.liste != self.diskteki:  # alarm kaydı beklemez: yazılamazsa sonraki turda yeniden denenir
+            try:
+                self._yaz(())
+            except OSError as hata:
+                if yeni:
+                    log.warning("Çalan alarm kaydedilemedi, yeniden denenecek: %s", type(hata).__name__)
+        if yeni:
+            self.degisti()
         return yeni

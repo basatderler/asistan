@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import time
+import uuid
 import webbrowser
 from collections.abc import Callable
 from ctypes import wintypes
@@ -17,6 +18,8 @@ from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
 
 _uygulamalar: list[tuple[str, str]] = []
+_UYKU = uuid.UUID("238c9fa8-0aad-41ed-83f4-97be242c8f20").bytes_le  # Windows güç ayarlarında "Uyku" bölümü
+_UYKU_SURESI = uuid.UUID("29f6c1db-86da-48c5-9fdb-f2b67b1f44da").bytes_le  # "Şu kadar süre sonra uyku", saniye
 
 
 def sade(s: str) -> str:
@@ -257,6 +260,24 @@ def mesaj_hazirla(kanal: str, metin: str, kime: str = "", konu: str = "") -> dic
     if not webbrowser.open(adres):
         return {"hata": "Tarayıcı açılamadı."}
     return {"gonderildi": False, "taslak_acildi": True, "not": "Mesaj yazılı halde açıldı ama gönderilmedi. " + ("" if kime else "Alıcıyı seçip ") + "Gönder'e kendisi basacak."}
+
+
+def uyku_sn() -> int:
+    """Bilgisayar kullanılmayınca kaç saniyede uykuya geçiyor? 0: geçmiyor veya bilinmiyor. Yalnızca okur."""
+    try:
+        p, guc, plan, sn = ctypes.WinDLL("powrprof"), (ctypes.c_ubyte * 12)(), ctypes.c_void_p(), wintypes.DWORD()
+        ctypes.WinDLL("kernel32").GetSystemPowerStatus(guc)
+        if p.PowerGetActiveScheme(None, ctypes.byref(plan)):
+            return 0
+        k = ctypes.WinDLL("kernel32")
+        k.LocalFree.argtypes = [ctypes.c_void_p]
+        oku = p.PowerReadDCValueIndex if guc[0] == 0 else p.PowerReadACValueIndex  # pilde mi, fişte mi
+        try:
+            return 0 if oku(None, plan, _UYKU, _UYKU_SURESI, ctypes.byref(sn)) else sn.value
+        finally:
+            k.LocalFree(plan)
+    except (OSError, AttributeError):
+        return 0
 
 
 def _hoparlor():
