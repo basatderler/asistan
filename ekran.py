@@ -32,12 +32,15 @@ _KRITIK = re.compile(
     r"\b(gonder|send|sil|delete|kaldir|remove|bosalt|empty|uninstall|sifirla|reset|ode|odeme yap|pay|satin al|buy|purchase|siparis ver|siparisi (ver|onayla|tamamla)|order|checkout|havale|transfer"
     r"|paylas|share|yayinla|publish|post|tweetle|onayla|onayliyorum|confirm|kabul|accept|agree|imzala|abone ol|subscribe|kaydol|uye ol|sign up)\b"
 )
+_ESIT = re.compile(r"\b(kare\w*|daire\w*|cember\w*|square|circle)\b")
 _COP = re.compile(r"\b(geri donusum|recycle bin|cop kutusu|trash)\b")
 _MESAJ = re.compile(r"\b(whatsapp|telegram|messenger|instagram|discord|slack|teams|signal)\b")
 _MESAJ_KUTUSU = re.compile(r"\b(mesaj\w*|message|ileti\w*|yanit\w*|reply|yorum\w*|comment|sohbet|chat)\b")
 _KOMUT = re.compile(r"\b(cmd|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|msiexec|wsl)\b|\.(exe|bat|cmd|ps1|vbs|msi|lnk)\b", re.I)
 UCBIRIM = {"windowsterminal.exe", "openconsole.exe", "conhost.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe", "mintty.exe", "wsl.exe", "regedit.exe", "mmc.exe"}
 KABUK = {"explorer.exe", "searchhost.exe", "startmenuexperiencehost.exe", "searchapp.exe"}
+# Delete burada yalnızca seçili şekli, hücreyi veya yazıyı siler, Ctrl+Z geri getirir: onay gerekmez
+GERI_ALINIR = {"mspaint.exe", "paintdotnet.exe", "winword.exe", "excel.exe", "powerpnt.exe", "notepad.exe"}
 KUTU, BELGE = 50004, 50030  # UI Automation türleri: Edit, Document
 YAZI = (KUTU, BELGE)
 DUGME = (50000, 50005, 50011, 50031)  # Button, Hyperlink, MenuItem, SplitButton
@@ -112,7 +115,7 @@ def tus_coz(tuslar: str) -> list[int]:
 def tus_onayi(n: Nesne, kodlar: list[int]) -> str:
     """Bu tuş bir şey gönderebilir veya silebilir mi? Kullanıcıya söylenecek özet."""
     son = kodlar[-1]
-    if son == 0x2E and n.tur not in YAZI:
+    if son == 0x2E and n.tur not in YAZI and n.surec not in GERI_ALINIR:
         return f"“{n.baslik}” penceresinde seçili olan silinecek."
     if son in (0x0D, 0x20) and n.tur in DUGME and kritik(n.ad):
         return f"“{n.ad}” düğmesine basılacak."
@@ -288,6 +291,12 @@ class Ekran(EkranYok):
         en, boy = self.aygit.boyut()
         return min(en - 1, max(0, round(x / 1000 * en))), min(boy - 1, max(0, round(y / 1000 * boy)))
 
+    def pikselden(self, g: dict) -> dict:
+        """Sürüklemenin piksel olarak verilen boyunu bitiş noktasına çevirir."""
+        en, boy = self.aygit.boyut()
+        x, y = self._nokta(g["x"], g["y"])
+        return {**g, "x2": (x + g["sag_px"]) / en * 1000, "y2": (y + g["asagi_px"]) / boy * 1000}
+
     def _engel(self, n: Nesne) -> str:
         return "Asistan'ın kendi penceresine dokunulamaz. Onayı yalnızca kullanıcı verir." if self.bizim(n.pencere) else engel(n)
 
@@ -420,7 +429,10 @@ class Ekran(EkranYok):
             self._git(bx, by)
             time.sleep(0.08)
             self.aygit.dugme("sol", False)
-            return {"suruklendi": n.ad[:80] or hedef}
+            sonuc = {"suruklendi": n.ad[:80] or hedef, "en_px": abs(bx - ax), "boy_px": abs(by - ay)}
+            if _ESIT.search(sade(hedef)) and abs(sonuc["en_px"] - sonuc["boy_px"]) > 2:
+                sonuc["not"] = "Eni ve boyu eşit olmadı. Geri alıp x2, y2 yerine sag_px ve asagi_px'e aynı sayıyı vererek yeniden çiz."
+            return sonuc
 
         return self._yap(is_)
 

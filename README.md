@@ -88,6 +88,7 @@ uv sync
 | `telefon.py` | Telefon eşleştirme (kod, anahtar), Tailscale kapısı |
 | `hazirlik.py` | Ekranı görülebilir hale getirme: uyandırma, sanal ekran, parola istemeyen kilit perdesi |
 | `uyandirma.py` | "Asistan" sözünü ve ekran kullanılırken "dur"u çevrimdışı tanır (Vosk) |
+| `yakin_ses.py` | Televizyonu ve uzaktaki konuşmaları eleme: ölçü, "Asistan" derkenki ses düzeyi |
 | `ada.py` | Dinamik adadaki renkler, nokta ve cevap baloncuğu. WinRust'ı değiştirmez, üstüne kendi saydam pencerelerini çizer |
 | `pencere.py` | Pencereyi görünmez tutar, gösterir, kapatılırsa yeniden açar |
 | `webpencere.py` | Pencerenin kendisi: `web/` sayfasını WebView2 ile gösterir, ayrı süreçte çalışır |

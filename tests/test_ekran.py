@@ -10,7 +10,7 @@ import ekran
 import hazirlik
 import pytest
 import sunucu
-from conftest import BITTI, SahteGemini, arac, duyulan, icerik, soylenen
+from conftest import BITTI, SahteGemini, arac, duyulan, icerik, ses, soylenen
 from ekran import BELGE, KUTU, Ekran, Nesne, kritik, tus_coz, tus_onayi, yazi_engeli
 from playwright.async_api import expect
 from test_pencere import sayfa  # noqa: F401
@@ -229,6 +229,23 @@ def test_modelin_kendi_esc_i_durdurmaz():
     assert e.acik and a.olan == [(0x1B,)] * 3
 
 
+def test_kare_piksel_olcusuyle_cizilir():
+    a, e = kur()
+    a.boyut = lambda: (1920, 1080)
+    s = e.surukle(300, 350, 600, 650, "kare çizimi")  # eşit sayılar geniş ekranda dikdörtgen olur
+    assert (s["en_px"], s["boy_px"]) == (576, 324) and "sag_px" in s["not"]
+    g = e.pikselden({"x": 300, "y": 350, "sag_px": 64, "asagi_px": 64, "hedef": "kare"})
+    s = e.surukle(*(g[k] for k in ("x", "y", "x2", "y2", "hedef")))
+    assert (s["en_px"], s["boy_px"]) == (64, 64) and "not" not in s and a.yer == (640, 442)
+
+
+def test_geri_alinabilen_silme_onay_istemez():
+    a, e = kur(odakta=Nesne("Tuval", 50033, surec="mspaint.exe", pencere=1, baslik="Adsız - Paint"))
+    assert e.tus("delete") == {"basildi": "delete"} and a.olan == [(0x2E,)]
+    a.odakta = Nesne("fatura.pdf", 50007, surec="explorer.exe", pencere=1, baslik="Belgeler")
+    assert "silinecek" in e.tus("delete")["ozet"] and len(a.olan) == 1
+
+
 def test_yarida_kalan_surukleme_dugmeyi_birakir():
     a, e = kur()
     a.her_adimda = lambda: a.basili and e.vazgec()
@@ -331,10 +348,38 @@ async def test_goruntu_her_islemden_sonra_yeni_turda_gider(ac, http, izinli):  #
         olaylar, _ = await oku(ws, "bitti")
         await bekle_ki(lambda: len(g.arac_yanitlari) == 3)
     assert [(k[0], k[1]) for k in g.kareler] == [("tur", b"\xff\xd8kare0"), ("tur", b"\xff\xd8kare1")]
-    assert [y.scheduling and y.scheduling.value for y in g.arac_yanitlari] == ["SILENT", "SILENT", None]
+    assert [y.scheduling and y.scheduling.value for y in g.arac_yanitlari] == ["SILENT", "SILENT", "SILENT"]  # sonucu zaten söyledi: iki kez söylemesin
     assert [o["metin"] for o in olaylar if o["tur"] == "is"][:2] == ["Ekranınıza bakıyorum", "“Dosya” öğesine tıklıyorum"]
     assert a.olan == [("sol", 100, 50)] and not e.acik
     assert [k["ekran"] for k in gunluk() if "ekran" in k] == ["ekran_ac", "tikla"]
+
+
+async def test_sonucu_soylemeden_kapatirsa_konusturulur(ac, http, izinli):  # noqa: F811
+    g = SahteGemini(lambda o, n: n == 1 and o.ver(duyulan("Dosya menüsünü aç."), arac("ekran_ac", "1")))
+    g.kare_sonrasi = lambda o, n: o.ver(arac("ekran_kapat", "2"))
+    adres = await ac(g, ekran=Ekran(SahteAygit()))
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: len(g.arac_yanitlari) == 2)
+    assert g.arac_yanitlari[1].scheduling is None
+
+
+async def test_yeni_goruntu_suren_cumleyi_kesmez(ac, http, izinli):  # noqa: F811
+    """Görüntü yeni bir tur başlatır ve süren sesi susturur: cümle çalınıp bitene kadar beklemeli."""
+    anlar = {}
+
+    def tepki(o, n):
+        if n == 1:
+            o.ver(duyulan("Kare çiz."), ses(b"\x10\x00" * 24000), soylenen("Hemen çiziyorum efendim."), arac("ekran_ac", "1"), icerik(**BITTI))  # 1 saniyelik söz
+            anlar["söz"] = time.monotonic()
+
+    g = SahteGemini(tepki)
+    g.kare_sonrasi = lambda o, n: anlar.setdefault("kare", time.monotonic())
+    adres = await ac(g, ekran=Ekran(SahteAygit()))
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: "kare" in anlar)
+    assert 1.0 < anlar["kare"] - anlar["söz"] < 3
 
 
 async def test_goruntu_gelmeden_ikinci_islem_yapilmaz(ac, http, izinli):  # noqa: F811

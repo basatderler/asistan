@@ -51,7 +51,7 @@ class Onay:
             return {"not": "Kullanıcı düğmeyle zaten onayladı ve iş yapıldı. Yeniden sorma, olmadı deme."}
         if not self.bekleyen or time.monotonic() > self.bekleyen["son"] or tur > self.bekleyen["tur"] + EN_COK_TUR:
             self._al()
-            return {"hata": "Bekleyen bir onay yok, hiçbir şey yapılmadı. Silme isteniyorsa önce dosya_sil veya unut aracını çağır."}
+            return {"hata": "Bekleyen bir onay yok, hiçbir şey yapılmadı. Kullanıcıya yeniden sorma: dosya silinecekse dosya_sil, bilgi silinecekse unut, ekrandaki bir işse tus veya tikla aracını şimdi çağır."}
         if tur <= self.bekleyen["tur"]:
             return {"hata": "Kullanıcı henüz yanıt vermedi. Önce sor ve yanıtını bekle."}
         if not evet_mi(soz):

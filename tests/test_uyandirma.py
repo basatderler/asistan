@@ -1,5 +1,6 @@
 """4. aşama: "Asistan" deyince uyanma."""
 
+import array
 import asyncio
 import json
 from pathlib import Path
@@ -10,15 +11,16 @@ import uyandirma
 from aiohttp import WSMsgType
 from conftest import BITTI, SahteGemini, arac, duyulan, icerik, soylenen
 from test_sunucu import http, oku  # noqa: F401
+from yakin_ses import ONCE, SONRA, YakinSes, enerji
 
 SESLER = Path(__file__).parent / "sesler"
 MODEL = Path.home() / ".asistan" / "model"
-SUS, SOZ = b"\0" * 1280, b"\x07" * 1280
+SUS, SOZ = b"\0" * 1280, b"\x17" * 1280
 
 
 class SahteKulak:
     def dinle(self, parca):
-        return b"\x07" * 6000 if parca == SOZ else None
+        return b"\x17" * 6000 if parca == SOZ else None
 
 
 async def gonder(ws, parca, adet=5):
@@ -36,10 +38,10 @@ async def test_uyurken_google_a_ses_gitmez_uyaninca_soz_kaybolmaz(ac, http):  # 
         assert g.ayarlar == [] and g.gelen == []
         await ws.send_bytes(SOZ)
         await oku(ws, "uyandi")
-        await gonder(ws, b"\x09" * 1280)  # bağlanırken söylenenler
+        await gonder(ws, b"\x19" * 1280)  # bağlanırken söylenenler
         await oku(ws, "hazir")
         await asyncio.sleep(0.2)
-        assert b"".join(g.gelen) == b"\x07" * 6000 + b"\x09" * 1280 * 5
+        assert b"".join(g.gelen) == b"\x17" * 6000 + b"\x19" * 1280 * 5
         await ws.send_json({"tur": "uyu"})
         await oku(ws, "bekliyor")
         adet = len(g.gelen)
@@ -114,6 +116,56 @@ async def test_sesle_kapatilabilir(ac, http):  # noqa: F811
         await gonder(ws, SUS)
         assert (await oku(ws, "ayar"))[0][-1]["ayar"]["uyandirma"] == "kapali"
     assert sunucu.ayar_yaz({"uyandirma": "belki"})["uyandirma"] == "kapali"
+
+
+def kis(ses, db):
+    return array.array("h", [int(x * 10 ** (db / 20)) for x in array.array("h", ses)]).tobytes()
+
+
+def gecir(k, ses):
+    return [k.gecir(ses[i : i + 1280]) for i in range(0, len(ses), 1280)]
+
+
+def test_televizyon_elenir_kullanici_duyulur():
+    soz, komutlar = ((SESLER / f"{ad}.pcm").read_bytes() for ad in ("asistan", "komutlar"))
+    komutlar = komutlar[: len(komutlar) // 1280 * 1280]
+    k = YakinSes()
+    assert gecir(k, SUS + kis(komutlar, -30))[1:] == gecir(YakinSes(), kis(komutlar, -30))  # düzey bilinmeden hiçbir şey elenmez
+    k.ogren(soz)
+    gecir(k, SUS * 20)
+    assert not any(map(any, gecir(k, kis(komutlar, -16))))  # odanın öbür ucu
+    giden = b"".join(gecir(k, kis(komutlar, -4) + SUS * 20))
+    yuksek = [p for i in range(0, len(komutlar), 1280) if enerji(p := kis(komutlar, -4)[i : i + 1280]) > 1e-5]
+    assert len(yuksek) > 100 and all(p in giden for p in yuksek)  # biraz kısık söylenen her hece geçer
+    k.ogren(kis(soz, -16))  # bu kez uzaktan seslendi
+    gecir(k, SUS * 20)
+    assert any(map(any, gecir(k, kis(komutlar, -18))))
+
+
+def test_kisik_mikrofon_yukseltilir():
+    k, soz = YakinSes(), kis((SESLER / "asistan.pcm").read_bytes(), -24)
+    k.ogren(soz)
+    assert 10 < enerji(k.yukselt(soz)) / enerji(soz) <= 64
+    k.ogren(SUS * 10)
+    assert k.duzey > 0.004  # sessizlik düzey sayılmaz
+
+
+async def test_uyaninca_uzaktaki_ses_google_a_gitmez(ac, http):  # noqa: F811
+    g = SahteGemini(lambda o, n: n == 60 and o.ver(duyulan("Saat kaç?"), soylenen("Üç."), icerik(**BITTI)))
+    adres = await ac(g, uyandirici=SahteKulak)
+    async with http.ws_connect(adres + "/ses?bekle=1", origin=adres) as ws:
+        await ws.send_bytes(SOZ)
+        olaylar, _ = await oku(ws, "uyandi")
+        assert 0.05 < olaylar[-1]["esik"] < 0.12  # sayfa da televizyonu konuşma sayıp uyanık kalmasın
+        await oku(ws, "hazir")
+        await gonder(ws, b"\x05" * 1280, 40)  # televizyon
+        await gonder(ws, b"\x19" * 1280, 20)
+        await oku(ws, "bitti")
+    giden = b"".join(g.gelen)
+    assert giden.count(b"\x19" * 1280) == 20
+    assert giden.count(b"\x05" * 1280) <= ONCE + SONRA + 2 and bytes(1280 * 10) in giden
+    kayit = [json.loads(s) for s in (sunucu.DIZIN / "konusma.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert kayit[-1]["ses_db"] == 1
 
 
 @pytest.mark.skipif(not uyandirma.var_mi(MODEL), reason="tanıma modeli kurulu değil")

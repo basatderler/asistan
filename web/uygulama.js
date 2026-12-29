@@ -2,14 +2,17 @@ const $ = (id) => document.getElementById(id);
 const DURUMLAR = { kapali: 'Mikrofon kapalı', bekliyor: '“Asistan” demenizi bekliyorum', baglaniyor: 'Bağlanıyor…', dinliyor: 'Dinliyorum', konusuyor: 'Konuşuyorum', bakiyor: 'Bakıyorum…' };
 const TEMPO_ADI = { canli: 'Canlı', normal: 'Normal', yavas: 'Yavaş' };
 const SESSIZLIK_MS = 90_000; // bu kadar kimse konuşmazsa mikrofon kapanır
-const KONUSMA_ESIGI = 0.012;
+const KONUSMA_ESIGI = 0.012; // kullanıcının ses düzeyi öğrenilene kadar
 const ONAY_MS = 45_000; // onay beklenirken daha geç uyur
+const YANIT_MS = 6000; // söylenene yanıt gelmesi için bu kadar beklemeden uyuma
 const BASKA_PENCERE = 4001;
 const PENCEREDE = Boolean(window.chrome?.webview); // Asistan'ın kendi penceresi mi, tarayıcı sekmesi mi
 
 let acik = null; // { ws, akis, giris, cikis } mikrofon açıkken
 let calanlar = new Set();
 let sira = 0; // bir sonraki ses parçasının başlayacağı an
+let esik = KONUSMA_ESIGI; // bundan kısık sesler uzaktan geliyor (televizyon)
+let sonSoz = 0; // son sözün yazıya döküldüğü an
 let sonSes = 0; // senin sesinin en son duyulduğu an
 let sonHareket = 0;
 let sonYanit = 0; // asistanın en son bir şey yaptığı an: uyku buna göre. Televizyonun sesi uyanık tutmasın
@@ -59,7 +62,8 @@ async function ac(bekle = false) {
   const bu = (acik = {});
   try {
     if (!PENCEREDE && (await navigator.permissions.query({ name: 'microphone' })).state === 'prompt') await goster();
-    bu.akis = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    // Otomatik yükseltme televizyonu yakındaymış gibi duyuruyor. Uyandırma açıkken gerekmez: düzey "Asistan" sözünden öğreniliyor (yakin_ses.py)
+    bu.akis = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: !uyandirma, channelCount: 1 } });
     if (acik !== bu) return bu.akis.getTracks().forEach((t) => t.stop());
     bu.giris = new AudioContext({ sampleRate: 16000 });
     bu.cikis = new AudioContext({ sampleRate: 24000 });
@@ -85,14 +89,15 @@ async function ac(bekle = false) {
   const dugum = new AudioWorkletNode(bu.giris, 'mikrofon');
   dugum.port.onmessage = ({ data }) => {
     if (ws.readyState === WebSocket.OPEN) ws.send(sagir ? new ArrayBuffer(data.pcm.byteLength) : data.pcm);
-    $('dugme').style.setProperty('--guc', 1 + Math.min(0.35, data.guc * 3));
-    if (data.guc > KONUSMA_ESIGI && !calanlar.size) sonSes = performance.now();
+    $('dugme').style.setProperty('--guc', 1 + Math.min(0.35, (0.04 * data.guc) / esik));
+    if (data.guc > esik && !calanlar.size) sonSes = performance.now();
     const bos = performance.now() - sonHareket;
     if (uyuyor()) return;
     if (uyandirma && !sinav) {
       const [gecen, sinir] = [performance.now() - sonYanit, onayNo === null ? uykuMs : ONAY_MS];
+      const yanitGelecek = sonSoz > sonYanit && performance.now() - sonSoz < YANIT_MS;
       // Cümlenin ortasında uyuma, ama aralıksız ses varsa (müzik, televizyon) sonsuza kadar da bekleme
-      if (!calanlar.size && gecen > sinir && (performance.now() - sonSes > 1500 || gecen > Math.max(sinir, 4 * uykuMs))) {
+      if (!calanlar.size && gecen > sinir && ((performance.now() - sonSes > 1500 && !yanitGelecek) || gecen > Math.max(sinir, 4 * uykuMs))) {
         sonYanit = performance.now();
         komut({ tur: 'uyu' });
       }
@@ -193,6 +198,7 @@ function olay(o) {
     balon = null;
     durum('bekliyor');
   } else if (o.tur === 'uyandi') {
+    esik = o.esik ?? KONUSMA_ESIGI;
     cin();
     if (uyanma) return uyanmaIsle(true);
     $('hata').textContent = '';
@@ -203,6 +209,7 @@ function olay(o) {
   else if (o.tur === 'sen') {
     if (!sen) sonAsistan = asistan;
     sen += o.metin;
+    sonSoz = performance.now();
     asistan = '';
     yaz('sen', o.metin);
   } else if (o.tur === 'asistan') {

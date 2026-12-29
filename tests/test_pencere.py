@@ -153,6 +153,27 @@ async def test_onay_dugmesi_ve_hafiza(ac, sayfa, ayri_dizin, tmp_path):
     assert "iptal" in g.dugmeler[0][1][0][1] and "silindi" in g.dugmeler[1][1][0][1]
 
 
+async def test_soruya_yanit_gelmeden_uyumaz(ac, sayfa, ayri_dizin, monkeypatch):
+    """Uyku süresi kullanıcı konuşurken dolabilir: sorduğu soru yanıtsız kalmamalı."""
+    ayri_dizin[sunucu.KASA] = IYI
+    monkeypatch.setattr(sunucu, "UYKU_SN", 1)
+    sunucu.ayar_yaz({"uyandirma": "acik"})
+
+    class Kulak:
+        def dinle(self, parca):
+            return b"\x00\x60" * 8000  # yüksek sesle seslendi: sahte mikrofonun bipleri uzaktan sayılır
+
+    def tepki(o, n):
+        if n == 10:
+            o.ver(duyulan("Nasıl duyabiliyorsun?"))
+        elif n == 80:  # yaklaşık 3 saniye sonra
+            o.ver(soylenen("Mikrofondan efendim."), icerik(**BITTI))
+
+    adres = await ac(SahteGemini(tepki), uyandirici=Kulak)
+    await sayfa.goto(adres)
+    await expect(sayfa.locator("#konusma .asistan").first).to_have_text("Mikrofondan efendim.")
+
+
 async def test_uyanma_ve_uyku(ac, sayfa, ayri_dizin, tmp_path, monkeypatch):
     ayri_dizin[sunucu.KASA] = IYI
     monkeypatch.setattr(sunucu, "UYKU_SN", 1)
@@ -194,6 +215,20 @@ async def test_uyanma_ve_uyku(ac, sayfa, ayri_dizin, tmp_path, monkeypatch):
     await expect(durum).to_have_text("“Asistan” demenizi bekliyorum", timeout=12000)
     await sayfa.uncheck("#uyandirma")
     await expect(durum).to_have_text("Mikrofon kapalı")
+
+
+@pytest.mark.parametrize("uyandirma", ["acik", "kapali"])
+async def test_uyandirma_acikken_uzaktaki_ses_yukseltilmez(ac, sayfa, ayri_dizin, uyandirma):
+    ayri_dizin[sunucu.KASA] = IYI
+    sunucu.ayar_yaz({"uyandirma": uyandirma})
+    adres = await ac(SahteGemini(), uyandirici=lambda: type("K", (), {"dinle": lambda self, p: None})())
+    await sayfa.add_init_script("const m = navigator.mediaDevices, asil = m.getUserMedia.bind(m); m.getUserMedia = (k) => ((window.istenen = k.audio), asil(k))")
+    await sayfa.goto(adres)
+    if uyandirma == "kapali":
+        await sayfa.click("#dugme")
+    await expect(sayfa.locator("#durum")).to_have_text("“Asistan” demenizi bekliyorum" if uyandirma == "acik" else "Dinliyorum")
+    istenen = await sayfa.evaluate("window.istenen")
+    assert istenen["autoGainControl"] is (uyandirma == "kapali") and istenen["echoCancellation"] is True
 
 
 async def test_butun_secenekler_acikken_sohbete_yer_kalir(ac, sayfa, ayri_dizin):

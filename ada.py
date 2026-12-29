@@ -68,6 +68,8 @@ def _kitapliklar():
     u.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     u.ReleaseDC.argtypes = g.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     u.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    u.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+    u.SetWindowDisplayAffinity.argtypes = [ctypes.c_void_p, w.DWORD]
     u.UpdateLayeredWindow.argtypes = [ctypes.c_void_p, ctypes.c_void_p, *[ctypes.c_void_p] * 4, w.DWORD, ctypes.c_void_p, w.DWORD]
     u.SetWinEventHook.argtypes, u.SetWinEventHook.restype = [w.UINT, w.UINT, ctypes.c_void_p, _Olay, w.DWORD, w.DWORD, w.UINT], ctypes.c_void_p
     u.UnhookWinEvent.argtypes = [ctypes.c_void_p]
@@ -251,6 +253,7 @@ def yer(ada: tuple[int, int, int, int] | None, olcek: float) -> tuple[int, int, 
 
 class AdaYok:
     tut = False  # onay beklenirken baloncuk kaybolmasın
+    ekranda: Callable[[], bool] = staticmethod(lambda: False)  # model şu an ekranı kullanıyor mu
 
     def durum(self, ad: str) -> None: ...
 
@@ -343,7 +346,7 @@ class Ada(AdaYok):
         tuval = yazi = ada = None
         evre, genlik, alfa, nokta, bakis = 0.0, 0.3, 0.0, 0.0, 0.0
         b_alfa, b_en, b_boy, b_hedef, b_metin, b_son = 0.0, 0.0, 0.0, (0.0, 0.0), None, None
-        cizilen, canli, hizli = None, True, False
+        cizilen, canli, hizli, b_gecirgen = None, True, False, False
         ileti, r, gorunur, b_gorunur = w.MSG(), w.RECT(), False, False
         # Ada kendini saniyede bir öne alıyor: bir sonraki kareyi beklemeden, o anda üstüne çık
         sira = _Olay(lambda *_: gorunur and ada and self._one_al(u, pencere, ada))
@@ -406,6 +409,11 @@ class Ada(AdaYok):
 
                 if self.ad in ("konusuyor", "bakiyor") or self.tut:
                     self.bitis = max(self.bitis, time.monotonic() + OKUMA_SN)
+                # Model ekranı kullanırken baloncuk ona görünmez ve tıklamaları alttaki pencereye geçirir: yoksa örttüğü düğmelere basılamıyor
+                if (gecirgen := self.ekranda() and not self.tut) != b_gecirgen:
+                    b_gecirgen = gecirgen
+                    u.SetWindowLongPtrW(balon, -20, 0x080800A8 if gecirgen else 0x08080088)
+                    u.SetWindowDisplayAffinity(balon, 0x11 if gecirgen else 0)  # WDA_EXCLUDEFROMCAPTURE
                 balonlu = self._balonlu()
                 b_alfa += (balonlu - b_alfa) * min(1.0, dt * (14 if balonlu else 7))
                 if b_alfa > 0.02:

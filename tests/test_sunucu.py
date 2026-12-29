@@ -9,7 +9,8 @@ import araclar
 import bilgisayar
 import pytest
 import sunucu
-from aiohttp.test_utils import unused_port
+from aiohttp import web
+from aiohttp.test_utils import TestServer, unused_port
 from conftest import BITTI, IYI, SahteGemini, arac, duyulan, icerik, ses, soylenen
 from google.genai import errors, types
 from pencere import PencereYok
@@ -419,3 +420,18 @@ async def test_pencere_ancak_kapat_denince_kapanir(ac, http, monkeypatch):
                     await asyncio.sleep(0.02)
             assert kapanan == beklenen
             await asyncio.sleep(0.1)  # tur bitsin
+
+
+async def test_arama_kendini_tanitir(monkeypatch):
+    """Vikipedi, kitaplığın varsayılan adıyla gelene 403 veriyor."""
+    gelen = []
+
+    async def yanit(istek):
+        gelen.append(istek.headers["User-Agent"])
+        return web.json_response({})
+
+    app = web.Application()
+    app.router.add_get("/", yanit)
+    async with TestServer(app) as s:
+        await araclar._json(str(s.make_url("/")))
+    assert gelen == ["sesli-asistan/1.0"]

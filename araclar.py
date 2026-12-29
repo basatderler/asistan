@@ -32,8 +32,12 @@ HAVA = {
 }  # fmt: skip
 
 
+# Vikipedi kendini tanıtmayan programlara 403 veriyor
+TANITIM = {"User-Agent": "sesli-asistan/1.0"}
+
+
 async def _json(adres: str, **sorgu: object) -> dict:
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6)) as s, s.get(adres, params=sorgu) as r:
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6), headers=TANITIM) as s, s.get(adres, params=sorgu) as r:
         r.raise_for_status()
         return await r.json()
 
@@ -180,7 +184,9 @@ TANIMLAR = types.Tool(function_declarations=[
     _tanim("yaz", "Yazı kutusuna yazar. Kutu odakta değilse x ve y ver, önce oraya tıklar.", {**_KOOR, "metin": {"type": "string", "description": "Yazılacak tam metin"}, "yerine": {"type": "boolean", "description": "Kutudaki eski yazı silinip yenisi yazılacaksa true"}}, ("metin",)),
     _tanim("tus", "Klavyede bir tuşa veya birleşime basar.", {"tuslar": {"type": "string", "description": "enter, tab, esc, bosluk, backspace, delete, home, end, pageup, pagedown, yukari, asagi, sol, sag, f5, ctrl+s, alt+f4 gibi"}}, ("tuslar",)),
     _tanim("kaydir", "Verilen noktadaki sayfayı veya listeyi kaydırır.", {**_KOOR, "yon": {"type": "string", "enum": ["asagi", "yukari"]}, "adet": {"type": "integer", "description": "Fare tekerleğinin kaç diş döneceği, 1-20. Söylenmezse 5"}}, ("x", "y", "yon")),
-    _tanim("surukle", "Bir şeyi tutup başka yere bırakır.", {**_KOOR, "x2": {"type": "integer", "description": "Bırakılacak yer, 0-1000"}, "y2": {"type": "integer", "description": "Bırakılacak yer, 0-1000"}, "hedef": {"type": "string", "description": "Neyin nereye sürüklendiği"}}, ("x", "y", "x2", "y2", "hedef")),
+    _tanim("surukle", "Bir şeyi tutup başka yere bırakır veya fareyle çizer. Bitişi x2 ve y2 ile ya da sag_px ve asagi_px ile ver.", {**_KOOR, "x2": {"type": "integer", "description": "Bırakılacak yer, 0-1000"}, "y2": {"type": "integer", "description": "Bırakılacak yer, 0-1000"},
+            "sag_px": {"type": "integer", "description": "x2 yerine: kaç piksel sağa, sola ise eksi. Kare ve dairede asagi_px ile aynı sayı"}, "asagi_px": {"type": "integer", "description": "y2 yerine: kaç piksel aşağı, yukarı ise eksi"},
+            "hedef": {"type": "string", "description": "Neyin nereye sürüklendiği veya ne çizildiği"}}, ("x", "y", "hedef")),
     _tanim("bekle", "Sayfa veya uygulama hâlâ yükleniyorsa bekler, sonra yeni görüntü gelir.", {"saniye": {"type": "number", "description": "En çok 5"}}),
     _tanim("ekran_kapat", "Ekranı görmeyi bırakır. Ekrandaki iş bitince veya kullanıcı bırakmanı isteyince çağır.", {}),
 ])  # fmt: skip

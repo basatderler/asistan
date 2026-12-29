@@ -2,7 +2,10 @@
 
 import ctypes
 import json
+import os
+import sys
 import threading
+from ctypes import wintypes as w
 
 import ada
 import pytest
@@ -124,3 +127,49 @@ def test_baloncuk_boyu_ve_tasma():
     assert px[0] == 0 and sum(x >> 24 > 200 for x in px) > b.en * cok[1] * 0.8
     b.kapat()
     p.GdiplusShutdown(jeton)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows gerekir")
+def test_baloncuk_ekran_kullanilirken_tiklamayi_gecirir():
+    """Örttüğü düğmelere modelin basabilmesi için. Baloncuk bir iki saniye gerçekten görünür."""
+    u, _, _ = ada._kitapliklar()
+    u.WindowFromPoint.argtypes, u.WindowFromPoint.restype = [w.POINT], ctypes.c_void_p
+    u.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    u.FindWindowExW.argtypes, u.FindWindowExW.restype = [ctypes.c_void_p, ctypes.c_void_p, w.LPCWSTR, w.LPCWSTR], ctypes.c_void_p
+    u.GetWindowDisplayAffinity.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    u.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+
+    def bizimki():
+        h, pid = None, w.DWORD()
+        while h := u.FindWindowExW(None, h, "Static", "Asistan baloncuk"):
+            u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+            if pid.value == os.getpid() and u.IsWindowVisible(h):
+                return h
+
+    def durum():
+        r, gizli = w.RECT(), w.DWORD()
+        u.GetWindowRect(h, ctypes.byref(r))
+        u.GetWindowDisplayAffinity(h, ctypes.byref(gizli))
+        # Yüzeyin altı boş (saydam) kalır: baloncuğun kendisi üstte
+        return any(u.WindowFromPoint(w.POINT((r.left + r.right) // 2, y)) == h for y in range(r.top, r.bottom, 6)), gizli.value
+
+    def olana_kadar(kosul):
+        son = ada.time.monotonic() + 4
+        while not (s := kosul()) and ada.time.monotonic() < son:
+            ada.time.sleep(0.05)
+        return s
+
+    a, acik = ada.Ada(), False
+    a.ekranda = lambda: acik
+    a.olay({"tur": "asistan", "metin": "Baloncuk denemesi, birazdan kaybolur."})
+    a.bitis = ada.time.monotonic() + 5
+    a._canlandir()
+    try:
+        assert (h := olana_kadar(bizimki))
+        assert olana_kadar(lambda: durum() == (True, 0))
+        acik = True
+        assert olana_kadar(lambda: durum() == (False, 0x11))  # tıklama alta geçer, ekran görüntüsünde de yok
+        a.tut = True  # onay beklenirken kullanıcı baloncuğa basıp pencereyi açabilsin
+        assert olana_kadar(lambda: durum() == (True, 0))
+    finally:
+        a.tut, a.bitis, a.cevap = False, 0.0, ""
