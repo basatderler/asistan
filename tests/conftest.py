@@ -124,6 +124,7 @@ def ayri_dizin(tmp_path, monkeypatch):
     """Testler gerçek ayarlara, günlüğe ve parola kasasına dokunmaz."""
     kasa: dict[str, str] = {}
     monkeypatch.setattr(sunucu, "DIZIN", tmp_path)
+    monkeypatch.setattr(sunucu, "TEPKI_SN", 0)  # sahte Gemini anında yanıt verir
 
     def yasak(*a, **k):
         raise AssertionError(f"test gerçek bir şey açmaya çalıştı: {a}")
@@ -157,12 +158,15 @@ def ortam(tmp_path):
 
 @pytest.fixture
 async def ac(aiohttp_server):
-    async def _ac(gemini, dene=None, uyandirici=None, ada=None, pencere=None, ekran=None, durdurucu=None, tailscale=None):
+    async def _ac(gemini, dene=None, uyandirici=None, ada=None, pencere=None, ekran=None, durdurucu=None, tailscale=None, danis=None):
         async def kabul(anahtar):
             return None
 
+        async def danisilmaz(istem, sema):
+            raise AssertionError("test gerçek modele sormaya çalıştı")
+
         kapi = unused_port()
-        _ac.son = sunucu.uygulama(gemini.baglan, dene or kabul, kapi, uyandirici, ada, pencere, ekran, durdurucu, tailscale, unused_port())
+        _ac.son = sunucu.uygulama(gemini.baglan, dene or kabul, kapi, uyandirici, ada, pencere, ekran, durdurucu, tailscale, unused_port(), danis or danisilmaz)
         await aiohttp_server(_ac.son, port=kapi)
         return f"http://127.0.0.1:{kapi}"
 

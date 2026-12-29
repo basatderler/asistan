@@ -42,6 +42,7 @@ dialog{background:var(--yuzey);color:var(--yazi);border:1px solid var(--cizgi);b
 dialog::backdrop{background:#000a}
 dialog h2{margin:0 0 8px;font-size:20px}
 dialog p,dialog li{color:var(--soluk);font-size:15px}
+dialog h3{margin:14px 0 0;font-size:15px}
 dialog a{color:var(--yazi)}
 dialog form{display:grid;gap:10px}
 .satir .secenek{display:flex;align-items:center;gap:10px;font-size:15px;color:var(--yazi);cursor:pointer}
@@ -51,8 +52,15 @@ dialog form{display:grid;gap:10px}
 #siradaki:empty{display:none}
 .not{color:var(--soluk);font-size:13px;margin:0}
 #calan{color:var(--yazi);font-size:20px;font-weight:600;margin:0 0 18px;white-space:pre-wrap;overflow-wrap:anywhere}
-#bilinenler,#telefonlar{list-style:none;margin:0 0 16px;padding:0;max-height:50vh;overflow-y:auto}
-#bilinenler li,#telefonlar li{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid var(--cizgi);color:var(--yazi);overflow-wrap:anywhere}
+#hafizalar{margin:0 0 16px;max-height:45vh;overflow-y:auto}
+#telefonlar{max-height:50vh;overflow-y:auto}
+#hafizalar ul,#telefonlar{list-style:none;margin:0 0 16px;padding:0}
+#hafizalar li button,#telefonlar li button{flex:none;white-space:nowrap}
+#hafizalar li span{flex:1}
+#oneriler li{flex-wrap:wrap;justify-content:flex-start}
+#oneriler li span{flex:1 0 100%}
+#ogrenmenot{margin:4px 0 16px}
+#hafizalar li,#telefonlar li{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid var(--cizgi);color:var(--yazi);overflow-wrap:anywhere}
 #onayozet{color:var(--yazi);font-size:17px;margin:0 0 18px;overflow-wrap:anywhere}
 #sinav{border:1px solid var(--cizgi);border-radius:10px;padding:12px;display:grid;gap:8px}
 #sinav[hidden]{display:none}
@@ -128,8 +136,14 @@ footer #cumle{font-size:15px;line-height:1.35}
 </dialog>
 <dialog id="hafizakutu" aria-labelledby="hafizabaslik">
   <h2 id="hafizabaslik">Hakkımda bildiklerin</h2>
-  <p id="hafizabos">Henüz bir şey yok. “Köpeğimin adı Fındık, aklında tut” gibi bir şey söyleyin.</p>
-  <ul id="bilinenler"></ul>
+  <p id="hafizabos">Henüz bir şey yok. “Köpeğimin adı Fındık, aklında tut” veya “Bundan sonra daha kısa yanıt ver” gibi bir şey söyleyin.</p>
+  <div id="hafizalar">
+  <section hidden><h3>Fark ettiğin alışkanlıklarım</h3><ul id="oneriler"></ul></section>
+  <section hidden><h3>İşleri nasıl istediğim</h3><ul id="tercihler"></ul></section>
+  <section hidden><h3>Hakkımda</h3><ul id="bilinenler"></ul></section>
+  </div>
+  <div class="satir"><label class="secenek"><input type="checkbox" role="switch" id="ogrenme" aria-describedby="ogrenmenot">Alışkanlıklarımı bulup önersin</label></div>
+  <p class="not" id="ogrenmenot">Konuşma bitince, yazıya dökülen son konuşmalarınız bir kez de bunun için Gemini’ye gider. Siz onaylamadan hiçbir öneriye uymaz.</p>
   <button class="ana" id="hafizakapat">Kapat</button>
 </dialog>
 <dialog id="telefonkutu" aria-labelledby="telefonbaslik">

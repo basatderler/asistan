@@ -65,17 +65,39 @@ def _pencereler() -> dict[int, str]:
     return bulunan
 
 
-def ac_ve_gor(hedef: str) -> bool:
-    """Açar ve penceresini bekler: "açtım" demeden önce gerçekten görünsün."""
-    once, ondeki = _pencereler(), ctypes.windll.user32.GetForegroundWindow()
-    os.startfile(hedef)
-    son = time.monotonic() + 3
-    while time.monotonic() < son:
-        time.sleep(0.15)
-        simdi, on = _pencereler(), ctypes.windll.user32.GetForegroundWindow()
-        if set(simdi) - set(once) or (on != ondeki and on in simdi):
+girdi_ani = 0  # `one_getir`in ürettiği girdinin anı: ekran gözcüsü bunu kullanıcının eli sanmasın
+
+
+def one_getir(h: int) -> bool:
+    """Pencereyi öne alır. Windows bunu yalnızca son girdiyi üretene bırakıyor: önce fareyi yerinden oynatmayan boş bir hareket yollanır."""
+    global girdi_ani
+    u = ctypes.windll.user32
+    for _ in range(3):
+        u.mouse_event(0x0001, 0, 0, 0, 0)  # MOVE
+        girdi_ani = ctypes.windll.kernel32.GetTickCount() & 0xFFFFFFFF
+        u.SetForegroundWindow(ctypes.c_void_p(h))
+        time.sleep(0.1)
+        if u.GetForegroundWindow() == h:
             return True
     return False
+
+
+def ac_ve_gor(hedef: str) -> bool:
+    """Açar ve penceresini bekler: "açtım" demeden önce gerçekten görünsün. Arkada açılırsa öne getirir."""
+    u, once = ctypes.windll.user32, _pencereler()
+    ondeki = u.GetForegroundWindow()
+    os.startfile(hedef)
+    son, yeni = time.monotonic() + 3, []
+    while time.monotonic() < son:
+        time.sleep(0.15)
+        simdi, on = _pencereler(), u.GetForegroundWindow()
+        if on != ondeki and on in simdi:
+            return True
+        if not yeni and (yeni := [h for h in simdi if h not in once]):
+            son = min(son, time.monotonic() + 0.5)  # kendiliğinden öne gelmesi için
+    if yeni:
+        one_getir(yeni[0])
+    return bool(yeni)
 
 
 def klasorde_goster(yol: Path) -> None:
@@ -193,7 +215,7 @@ def pencere_kapat(ad: str = "", no: int | None = None, hepsi: bool = False, bizi
         return {"hata": f"{ad} adında açık pencere yok."}
     if hepsi or len(uyan) == 1 and uyan[0][1]:
         return _kapat([p for p, _ in uyan])
-    neden = "Birden çok pencere uyuyor, hangisi olduğunu veya hepsini mi istediğini sor." if len(uyan) > 1 else (
+    neden = "Birden çok pencere uyuyor, hangisi olduğunu veya hepsini mi istediğini sor. Liste önden arkaya sıralı; kullanıcı hangisi olduğunu zaten söylediyse sormadan onun no'suyla çağır." if len(uyan) > 1 else (
         "Bu bir tarayıcı sekmesi. Pencere kapanırsa öteki sekmeler de kapanır: kullanıcıya bunu söyleyip sor." if uyan[0][0].program in TARAYICI else "Penceresinin başlığı farklı, içinde başka bir iş sürüyor olabilir: başlığını söyleyip bunu mu istediğini sor.")  # fmt: skip
     return {"hata": f"Henüz kapatılmadı. {neden} Yanıt gelince no ile yeniden çağır.", "secenekler": [{"no": p.h, "baslik": p.baslik[:80]} for p, _ in uyan[:6]]}
 

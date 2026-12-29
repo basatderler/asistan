@@ -468,18 +468,28 @@ $('onay').oncancel = (e) => {
 };
 
 function hafizaGoster(liste) {
-  $('hafizaac').textContent = liste.length ? `Hakkımda bildiklerin (${liste.length})` : 'Hakkımda bildiklerin';
+  const oneri = liste.filter((h) => h.tur === 'oneri').length;
+  const sayi = [liste.length - oneri || '', oneri ? `${oneri} öneri` : ''].filter(Boolean).join(', ');
+  $('hafizaac').textContent = `Hakkımda bildiklerin${sayi && ` (${sayi})`}`;
   $('hafizabos').hidden = liste.length > 0;
-  $('bilinenler').replaceChildren(
-    ...liste.map((h) => {
-      const [li, sil] = [document.createElement('li'), document.createElement('button')];
-      Object.assign(sil, { className: 'ikincil', textContent: 'Sil', onclick: () => fetch('/hafiza', { method: 'POST', body: JSON.stringify({ no: h.no }) }) });
-      sil.setAttribute('aria-label', `Sil: ${h.bilgi}`);
-      li.append(h.bilgi, sil);
-      return li;
-    }),
-  );
+  const dugme = (h, yazi, istek) => {
+    const d = Object.assign(document.createElement('button'), { className: 'ikincil', textContent: yazi, onclick: () => fetch('/hafiza', { method: 'POST', body: JSON.stringify({ no: h.no, ...istek }) }) });
+    d.setAttribute('aria-label', `${yazi}: ${h.bilgi}`);
+    return d;
+  };
+  for (const [yer, tur] of [['oneriler', 'oneri'], ['tercihler', 'kural'], ['bilinenler', 'bilgi']]) {
+    const buTur = liste.filter((h) => h.tur === tur);
+    $(yer).parentElement.hidden = !buTur.length;
+    $(yer).replaceChildren(
+      ...buTur.map((h) => {
+        const li = document.createElement('li');
+        li.append(Object.assign(document.createElement('span'), { textContent: h.bilgi }), ...(tur === 'oneri' ? [dugme(h, 'Hep böyle yap', { kabul: true })] : []), dugme(h, 'Sil'));
+        return li;
+      }),
+    );
+  }
 }
+$('ogrenme').onchange = () => fetch('/ayar', { method: 'POST', body: JSON.stringify({ ogrenme: $('ogrenme').checked ? 'acik' : 'kapali' }) });
 $('hafizaac').onclick = () => $('hafizakutu').showModal();
 $('hafizakapat').onclick = () => $('hafizakutu').close();
 
@@ -628,6 +638,7 @@ uykuMs = d.uyku_sn * 1000;
 durum('kapali');
 $('uyandirma').disabled = !d.uyandirma_var;
 $('ekran').checked = d.ayar.ekran === 'acik';
+$('ogrenme').checked = d.ayar.ogrenme === 'acik';
 if (!d.anahtar) anahtarSor();
 else if (d.uyandirma_var) uyandirmaUygula(d.ayar.uyandirma === 'acik');
 const olaylar = new EventSource('/olaylar');

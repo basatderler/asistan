@@ -27,6 +27,7 @@ class SahteAygit:
         self.yer, self.el, self.esc, self.basili, self.kilit = (0, 0), False, False, False, False
         self.her_adimda = self.hazirlaniyor = lambda: None
         self.uyanik_mi, self.birakilan = False, 0
+        self.dugmeler, self.cizim = [], None  # penceredeki adlı düğmeler; çizim alanı
 
     def baslat(self): ...
 
@@ -43,6 +44,12 @@ class SahteAygit:
 
     def odak(self):
         return self.odakta
+
+    def adlilar(self, h):
+        return self.dugmeler
+
+    def tuval(self):
+        return self.cizim
 
     def one(self, h):
         self.olan.append(f"öne {h}")
@@ -239,6 +246,67 @@ def test_kare_piksel_olcusuyle_cizilir():
     assert (s["en_px"], s["boy_px"]) == (64, 64) and "not" not in s and a.yer == (640, 442)
 
 
+SEKILLER = {(437, 196): "Oval", (452, 196): "Dikdörtgen", (466, 196): "Yuvarlatılmış dikdörtgen", (900, 196): "Kalp"}
+
+
+@pytest.mark.parametrize("hedef, x, basilan", [
+    ("Kare", 466, 452), ("Dikdörtgen aracı", 437, 452), ("Düz dikdörtgen", 466, 452), ("Daire", 452, 437), ("Yuvarlatılmış dikdörtgen", 452, 466),
+    ("Dikdörtgen", 452, 452), ("Kalp", 452, 452), ("Şekil galerisi", 466, 466),  # doğru yerde, adı tutan uzakta, adı tutan yok: verilen yere basılır
+])  # fmt: skip
+def test_yanindaki_dugmeye_degil_adi_tutana_basar(hedef, x, basilan):
+    a, e = kur({yer: Nesne(ad, DUGME, pencere=1) for yer, ad in SEKILLER.items()})
+    a.dugmeler = [(ad, *yer) for yer, ad in SEKILLER.items()]
+    s = e.tikla(x, 196, hedef)
+    assert a.olan == [("sol", basilan, 196)] and s["tiklandi"] == SEKILLER[basilan, 196] and ("not" in s) == (x != basilan)
+
+
+def test_adla_duzeltme_onayi_atlatmaz():
+    """Denetim, modelin gösterdiği yer için değil basılacak düğme için yapılır."""
+    a, e = kur({(100, 50): Nesne("Taslak", DUGME, pencere=1), (130, 50): Nesne("Postala", DUGME, pencere=1), (160, 50): GONDER, (100, 90): Nesne("Yanıt", KUTU, pencere=1), (130, 90): Nesne("Ara", DUGME, pencere=1), (100, 10): Nesne("Dosya", DUGME, pencere=1), (120, 10): Nesne("Kapat", DUGME, pencere=99)})
+    a.dugmeler = [("Gönder", 160, 50), ("Ara", 130, 90), ("Kapat", 120, 10)]
+    s = e.tikla(100, 50, "Gönder")
+    assert "“Gönder”" in s["ozet"] and a.olan == []
+    s["yap"]()
+    assert a.olan == ["öne 1", ("sol", 160, 50)]
+    e.tikla(100, 90, "Ara")  # yazı kutusu bilerek seçilmiştir
+    e.tikla(100, 10, "Kapat")  # orada artık başka bir pencere var
+    assert a.olan[2:] == [("sol", 100, 90), ("sol", 100, 10)]
+
+
+def test_cizim_arac_cubugundan_baslamaz():
+    a, e = kur()
+    a.cizim = (210, 315, 810, 853, "Canvas'ta Oval aracını kullanma")
+    assert "x 210-810, y 315-853; ortası x 510, y 584" in e.surukle(350, 250, 506, 500, "kare")["hata"] and a.olan == []
+    assert "suruklendi" in e.surukle(350, 400, 506, 556, "kare") and a.olan == [("sol", 350, 400)]
+    assert "suruklendi" in e.surukle(150, 500, 150, 600, "kalınlık") and "suruklendi" in e.surukle(400, 110, 400, 400, "Paint penceresi")
+    e.goruntu()
+    assert "ortası x 510, y 584" in e.ipucu and "Oval" in e.ipucu
+    a.cizim = None
+    e.goruntu()
+    assert e.ipucu == ""
+
+
+async def test_uygulama_acilirken_ekrana_bakilmaz(ac, http, izinli, monkeypatch):  # noqa: F811
+    """Paint görünmeden alınan karede arkadaki pencere var: model ona basıyordu."""
+    anlar, a = {}, SahteAygit()
+    a.cizim = (210, 315, 810, 853, "Oval")
+
+    def acilir(ad):
+        time.sleep(1)
+        anlar["açıldı"] = time.monotonic()
+        return {"acildi": True, "uygulama": ad}
+
+    monkeypatch.setattr(araclar.bilgisayar, "uygulama_ac", acilir)
+    g = SahteGemini(lambda o, n: n == 1 and o.ver(duyulan("Paint'te kare çiz."), arac("uygulama_ac", "1", ad="Paint"), arac("ekran_ac", "2")))
+    g.kare_sonrasi = lambda o, n: anlar.setdefault("kare", time.monotonic())
+    adres = await ac(g, ekran=Ekran(a))
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: "kare" in anlar)
+    assert anlar["kare"] > anlar["açıldı"]
+    assert g.kareler[0][2].startswith(sunucu.KARE[:-1]) and "ortası x 510" in g.kareler[0][2]
+
+
 def test_geri_alinabilen_silme_onay_istemez():
     a, e = kur(odakta=Nesne("Tuval", 50033, surec="mspaint.exe", pencere=1, baslik="Adsız - Paint"))
     assert e.tus("delete") == {"basildi": "delete"} and a.olan == [(0x2E,)]
@@ -351,7 +419,7 @@ async def test_goruntu_her_islemden_sonra_yeni_turda_gider(ac, http, izinli):  #
     assert [y.scheduling and y.scheduling.value for y in g.arac_yanitlari] == ["SILENT", "SILENT", "SILENT"]  # sonucu zaten söyledi: iki kez söylemesin
     assert [o["metin"] for o in olaylar if o["tur"] == "is"][:2] == ["Ekranınıza bakıyorum", "“Dosya” öğesine tıklıyorum"]
     assert a.olan == [("sol", 100, 50)] and not e.acik
-    assert [k["ekran"] for k in gunluk() if "ekran" in k] == ["ekran_ac", "tikla"]
+    assert [k["ekran"] for k in gunluk() if "ekran" in k] == ["ekran_ac", "tikla", "ekran_kapat"]
 
 
 async def test_sonucu_soylemeden_kapatirsa_konusturulur(ac, http, izinli):  # noqa: F811
@@ -394,6 +462,67 @@ async def test_goruntu_gelmeden_ikinci_islem_yapilmaz(ac, http, izinli):  # noqa
         assert e.acik and a.olan == [("sol", 100, 50)]
     y = {r.id: r for r in g.arac_yanitlari}
     assert "tiklandi" in y["2"].response and all("yapilmadi" in y[i].response and y[i].scheduling.value == "SILENT" for i in "34")
+
+
+async def test_basarisiz_islemin_ardindan_gelen_yapilmaz(ac, http, izinli, monkeypatch):  # noqa: F811
+    """Seçimi kaldıran tuş reddedilmişti, hemen ardından gelen renk tıklaması önceki şekli boyadı."""
+    monkeypatch.setattr(sunucu, "TEPKI_SN", 0.4)
+    a = SahteAygit()
+    e = Ekran(a)
+    g = SahteGemini(lambda o, n: n == 1 and o.ver(duyulan("Siyah kare çiz."), arac("ekran_ac", "1")))
+    oturumlar = []
+    g.kare_sonrasi = lambda o, n: oturumlar.append(o)
+    adres = await ac(g, ekran=e)
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: oturumlar)
+        await sunucu.asyncio.sleep(0.5)
+        o, y = oturumlar[0], lambda: {r.id: r.response for r in g.arac_yanitlari}
+        o.ver(arac("tus", "2", tuslar="olmayan"))
+        await bekle_ki(lambda: "2" in y())
+        o.ver(arac("tikla", "3", x=100, y=50, hedef="Siyah"), arac("ekran_kapat", "4"))
+        await bekle_ki(lambda: "4" in y())
+        assert "hata" in y()["2"] and "yapilmadi" in y()["3"] and "yapilmadi" in y()["4"] and a.olan == [] and e.acik
+        await sunucu.asyncio.sleep(0.5)
+        o.ver(arac("tikla", "5", x=100, y=50, hedef="Siyah"))
+        await bekle_ki(lambda: len(oturumlar) == 2)
+        await sunucu.asyncio.sleep(0.5)
+        o.ver(arac("ekran_kapat", "6"))
+        await bekle_ki(lambda: "6" in y())
+        o.ver(arac("surukle", "7", x=300, y=300, x2=400, y2=400, hedef="Siyah kare"))
+        await bekle_ki(lambda: "7" in y())
+    assert y()["6"]["yapilan"] == ["tikla: boş"] and y()["6"]["olmayan"][0].startswith("tus: olmayan (") and "surukle" not in str(y()["6"]["yapilan"])
+    assert "yapılmadı" in y()["7"]["hata"] and a.olan == [("sol", 100, 50)]
+
+
+def test_cizim_alandan_tasmaz():
+    a = SahteAygit()
+    a.cizim = (210, 315, 810, 853, "Canvas'ta Dikdörtgen aracını kullanma")
+    e = Ekran(a)
+    e.ac()
+    adet = len(a.olan)
+    assert "sağa en çok 110, aşağı en çok 453" in e.surukle(700, 400, 850, 550, "kare")["hata"] and len(a.olan) == adet
+    assert "çizilmedi" in e.surukle(850, 400, 950, 500, "kare")["hata"] and len(a.olan) == adet  # iki ucu da dışarıda
+    assert "suruklendi" in e.surukle(850, 400, 850, 600, "Kaydırma çubuğu")
+    assert "suruklendi" in e.surukle(600, 400, 805, 605, "kare")
+    e.kapat()
+
+
+def test_cizim_programinda_esc_sekli_silmez():
+    a = SahteAygit()
+    e = Ekran(a)
+    e.ac()
+    assert "basildi" in e.tus("escape")
+    a.cizim, adet = (100, 200, 900, 900, "Canvas'ta Dikdörtgen aracını kullanma"), len(a.olan)
+    assert "boş bir yere" in e.tus("esc")["hata"] and len(a.olan) == adet
+    e.goruntu()
+    assert "boş bir yere" in e.ipucu and "basildi" in e.tus("ctrl+z")
+    e.kapat()
+
+
+def test_tus_adlari_ingilizce_de_olabilir():
+    assert tus_coz("escape") == tus_coz("esc") == [0x1B] and tus_coz("control+z") == tus_coz("ctrl+z") and tus_coz("return") == tus_coz("enter")
+    assert tus_coz("shift+del") == []  # başka adla da kalıcı silinmez
 
 
 @pytest.mark.parametrize("yanit, basilir", [("Evet, gönder.", True), ("Hayır.", False)])

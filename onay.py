@@ -26,6 +26,18 @@ def kapat_dendi_mi(soz: str, onceki: str = "", hepsi: bool = False) -> bool:
     return bool(_KAPAT.search(sade(soz)) or (hepsi or not soz.strip()) and _KAPAT.search(sade(onceki)))
 
 
+_SORU = re.compile(r"\b(misiniz|musunuz|miyim|mi|mu|hangi\w*)\b")
+_BASKA = re.compile(r"\b(hayir|hicbiri\w*|vazgec\w*|bosver|bos ver|gerek yok|istemiyorum|kalsin|dur|durdur|iptal|kapatma\w*|kucult\w*|buyut\w*|gizle\w*|goster\w*|ac|acar)\b")
+
+
+def kapatma_yaniti_mi(soz: str, soru: str) -> bool:
+    """Asistan "kapatayım mı?" veya "hangisini kapatayım?" diye sorduysa kullanıcı "kapat" demeden de yanıtlar: "Evet", "en öndeki"."""
+    s, q = sade(soz), sade(soru)
+    if not s or not re.search(r"\bkapa[tn]\w*", q) or not _SORU.search(q):
+        return False
+    return evet_mi(soz) or bool(re.search(r"\bhangi", q)) and len(s.split()) <= 6 and not _BASKA.search(s)
+
+
 class Onay:
     def __init__(self, degisti: Callable[[], None] = lambda: None) -> None:
         self.degisti, self.bekleyen, self.sayac = degisti, None, 0

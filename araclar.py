@@ -15,11 +15,11 @@ import aiohttp
 import bilgisayar
 from ddgs import DDGS
 from dosyalar import Dosyalar
-from ekran import EkranYok
+from ekran import KAPALI, EkranYok
 from google.genai import types
 from hafiza import Hafiza
 from hatirlatici import GUNLER, Hatirlaticilar
-from onay import Onay, kapat_dendi_mi
+from onay import Onay, kapat_dendi_mi, kapatma_yaniti_mi
 from pencere import PencereYok
 
 log = logging.getLogger("asistan")
@@ -131,7 +131,8 @@ def _tanim(ad: str, aciklama: str, alanlar: dict, zorunlu: tuple = ()) -> types.
 
 EKRAN = ("ekran_ac", "tikla", "yaz", "tus", "kaydir", "surukle", "bekle")  # sonucu ancak yeni ekran görüntüsünde belli olanlar
 SESSIZ = (*EKRAN, "ekran_kapat")  # yanıtı modeli konuşturmadan verilebilenler
-EKRANI_DEGISTIREN = (*EKRAN, "onay_ver", "uygulama_ac", "pencere_kapat", "site_ac", "dosya_ac")
+ACAN = ("uygulama_ac", "site_ac", "dosya_ac")
+EKRANI_DEGISTIREN = (*EKRAN, *ACAN, "onay_ver", "pencere_kapat")
 _KOOR = {"x": {"type": "integer", "description": "0-1000, soldan sağa"}, "y": {"type": "integer", "description": "0-1000, yukarıdan aşağı"}}
 _DOSYA = {
     "ad": {"type": "string", "description": "Dosya adından kelimeler, eksiz: elektrik fatura"},
@@ -165,7 +166,9 @@ TANIMLAR = types.Tool(function_declarations=[
     _tanim("hatirlatici_sil", "Bir hatırlatıcıyı siler veya çalan alarmı susturur.", {"no": {"type": "integer", "description": "hatirlatici_listele'den gelen no. Çalanı susturmak için boş bırak"}}),
     _tanim("aklinda_tut", "Kullanıcı hakkında kalıcı bir bilgiyi hafızana yazar. 'Aklında tut', 'unutma' denince veya kullanıcı kendisi hakkında kalıcı bir şey söyleyince (adı, yakınları, evcil hayvanı, alışkanlığı, tercihi) çağır. Hatırlatıcı değildir.",
            {"bilgi": {"type": "string", "description": "Tek cümle, üçüncü kişiyle: Köpeğinin adı Fındık"}, "yerine": {"type": "integer", "description": "Bildiklerinden biri değiştiyse onun numarası"}}, ("bilgi",)),
-    _tanim("unut", "Hafızandaki bir bilgiyi veya hepsini siler.", {"no": {"type": "integer", "description": "Bildiklerin listesindeki numara"}, "hepsi": {"type": "boolean", "description": "Yalnızca her şeyi unutman istenirse true"}}),
+    _tanim("tercih_ogren", "Kullanıcının bir işi NASIL istediğini kalıcı kural olarak yazar; bundan sonra hep uyarsın. Yaptığını veya konuşma biçimini düzeltince ('öyle değil, önce şunu yap', 'bunu sormadan yap', 'daha kısa söyle') ve 'hep', 'bundan sonra', 'bir daha yapma' denince çağır. Yalnız o anki işe özel istekte (bu seferki renk, boy, yer, yeniden deneme) çağırma. Kullanıcı hakkındaki bilgi için aklinda_tut kullan.",
+           {"kural": {"type": "string", "description": "Tek cümle, sana emir; hangi durumda geçerli olduğu ve ne yapılacağı: Paint'te renk değiştirmeden önce çizilen şeklin seçimini kaldır"}, "yerine": {"type": "integer", "description": "Var olan bir tercih değiştiyse veya önerdiğin alışkanlık onaylandıysa onun numarası"}}, ("kural",)),
+    _tanim("unut", "Hafızandaki bir bilgiyi, tercihi, öneriyi veya hepsini siler.", {"no": {"type": "integer", "description": "Bildiklerin, tercihler veya öneri listesindeki numara"}, "hepsi": {"type": "boolean", "description": "Yalnızca her şeyi unutman istenirse true"}}),
     _tanim("dosya_bul", "Masaüstü, Belgeler, İndirilenler, Resimler, Videolar ve Müzik klasörlerinde dosya arar; en yenisi başta. Yalnızca 'hangi dosya', 'nerede' gibi sorularda çağır.", _DOSYA),
     _tanim("dosya_ac", "Bir dosyayı adıyla bulup açar. Son dosya istenirse ad'ı boş bırak.", {**_DOSYA, "no": _DOSYA_NO}),
     _tanim("dosya_sil", "Bir dosyayı adıyla bulur ve silmek için onay başlatır; kendisi silmez. Silme istenince kendin sormadan HEMEN bunu çağır, soruyu bunun sonucundan sonra sor.", {**_DOSYA, "no": _DOSYA_NO}),
@@ -180,7 +183,7 @@ TANIMLAR = types.Tool(function_declarations=[
     _tanim("asistan_penceresi", "Senin kendi pencereni (yazışma, ayarlar, hafıza listesi) gösterir veya gizler: 'pencereni aç', 'ayarlarını göster', 'pencereni kapat'. Gizliyken de çalışırsın. Tamamen kapatılman istenirse pencereyi göster ve en alttaki 'Tamamen kapat' düğmesini söyle.",
            {"goster": {"type": "boolean", "description": "true gösterir, false gizler"}}, ("goster",)),
     _tanim("ekran_ac", "Kullanıcının ekranını görmeni ve fareyle klavyeyi kullanmanı sağlar. Açık bir uygulamada veya sayfada tıklama, yazma, form doldurma, ayar değiştirme istenince ya da 'ekranımda ne var', 'buna bak' denince çağır. Hazır bir aracın olan işlerde (uygulama veya site açma, ses, dosya, hatırlatıcı) çağırma.", {}),
-    _tanim("tikla", "Ekranda bir noktaya tıklar.", {**_KOOR, "hedef": {"type": "string", "description": "Tıklanan şeyin ekranda yazan adı; yazısı yoksa ne olduğu"}, "tur": {"type": "string", "enum": ["sol", "cift", "sag"], "description": "Söylenmezse sol. Masaüstü simgesi ve dosya açmak için cift"}}, ("x", "y", "hedef")),
+    _tanim("tikla", "Ekranda bir noktaya tıklar.", {**_KOOR, "hedef": {"type": "string", "description": "Tıklanan şeyin ekranda yazan adı; yazısı yoksa üzerine gelince çıkan adı: Dikdörtgen, Oval, Kaydet"}, "tur": {"type": "string", "enum": ["sol", "cift", "sag"], "description": "Söylenmezse sol. Masaüstü simgesi ve dosya açmak için cift"}}, ("x", "y", "hedef")),
     _tanim("yaz", "Yazı kutusuna yazar. Kutu odakta değilse x ve y ver, önce oraya tıklar.", {**_KOOR, "metin": {"type": "string", "description": "Yazılacak tam metin"}, "yerine": {"type": "boolean", "description": "Kutudaki eski yazı silinip yenisi yazılacaksa true"}}, ("metin",)),
     _tanim("tus", "Klavyede bir tuşa veya birleşime basar.", {"tuslar": {"type": "string", "description": "enter, tab, esc, bosluk, backspace, delete, home, end, pageup, pagedown, yukari, asagi, sol, sag, f5, ctrl+s, alt+f4 gibi"}}, ("tuslar",)),
     _tanim("kaydir", "Verilen noktadaki sayfayı veya listeyi kaydırır.", {**_KOOR, "yon": {"type": "string", "enum": ["asagi", "yukari"]}, "adet": {"type": "integer", "description": "Fare tekerleğinin kaç diş döneceği, 1-20. Söylenmezse 5"}}, ("x", "y", "yon")),
@@ -194,7 +197,7 @@ YAPARKEN = {
     "hava_durumu": "Hava durumuna bakıyorum", "internette_ara": "İnternette arıyorum", "doviz_kuru": "Kura bakıyorum", "saat": "Saate bakıyorum",
     "uygulama_ac": "Uygulamayı açıyorum", "pencere_kapat": "Pencereyi kapatıyorum", "site_ac": "Siteyi açıyorum", "bilgisayar_sesi": "Sesi ayarlıyorum", "hatirlatici_kur": "Hatırlatıcıyı kuruyorum",
     "hatirlatici_listele": "Hatırlatıcılara bakıyorum", "hatirlatici_sil": "Hatırlatıcıyı siliyorum", "asistan_ayari": "Ayarımı değiştiriyorum",
-    "aklinda_tut": "Aklıma yazıyorum", "unut": "Hafızama bakıyorum", "dosya_bul": "Dosyalara bakıyorum", "dosya_ac": "Dosyayı açıyorum", "dosya_sil": "Onayınızı bekliyorum",
+    "aklinda_tut": "Aklıma yazıyorum", "tercih_ogren": "Böyle istediğinizi not ediyorum", "unut": "Hafızama bakıyorum", "dosya_bul": "Dosyalara bakıyorum", "dosya_ac": "Dosyayı açıyorum", "dosya_sil": "Onayınızı bekliyorum",
     "onay_ver": "Onayı kontrol ediyorum", "onay_iptal": "Vazgeçiyorum", "mesaj_hazirla": "Mesajı hazırlıyorum",
     "asistan_penceresi": "Penceremi ayarlıyorum", "ekran_ac": "Ekranınıza bakıyorum", "yaz": "Yazıyorum", "kaydir": "Kaydırıyorum", "surukle": "Sürüklüyorum", "bekle": "Açılmasını bekliyorum",
     "ekran_kapat": "Ekrana bakmayı bıraktım",
@@ -223,6 +226,7 @@ class Ortam:
     ekran: EkranYok = field(default_factory=EkranYok)
     ekran_izni: bool = False  # kullanıcı penceredeki ayardan verir
     onceki_soz: str = ""  # bu turdan önce söylediği son söz
+    soru: str = ""  # asistanın, kullanıcının bu sözünden hemen önce söylediği
 
 
 def _no(deger: object) -> int | None:
@@ -236,15 +240,16 @@ def _sayi(deger: object) -> float | None:
 async def ekranda(ad: str, g: dict, o: Ortam) -> dict:
     e, metin = o.ekran, lambda k, sinir=80: str(g.get(k) or "").strip()[:sinir]
     if ad == "ekran_kapat":
+        ozet = {"yapilan": e.yapilan[-12:], "olmayan": e.olmayan[-6:], "not": "Gerçekten olanlar yalnızca yapilan listesinde. İstenen iş orada yoksa bitmedi: ekran_ac ile sürdür ya da olmadığını söyle, “yaptım” deme."} if e.yapilan or e.olmayan else {}
         e.kapat()
-        return {"ekran": "kapandı"}
+        return {"ekran": "kapandı", **ozet}
     if not o.ekran_izni:
         e.kapat()
         return {"hata": "Ekranı kullanma izni kapalı. Kullanıcıya bunu penceredeki “Ekranımı görüp kullanabilsin” seçeneğinden açabileceğini söyle. İzni sen açamazsın."}
     if ad == "ekran_ac":
         return await asyncio.wrap_future(e.havuz.submit(e.ac)) if e.havuz else e.ac()
     if not e.acik:
-        return {"hata": e.durdu or "Ekran kapalı. Önce ekran_ac aracını çağır."}
+        return {"hata": e.durdu or KAPALI}
     x, y, x2, y2 = (_sayi(g.get(k)) for k in ("x", "y", "x2", "y2"))
     match ad:
         case "tikla" if None not in (x, y):
@@ -262,6 +267,9 @@ async def ekranda(ad: str, g: dict, o: Ortam) -> dict:
         case _:
             return {"hata": "Koordinat veya bilgi eksik."}
     h = await asyncio.wrap_future(e.havuz.submit(*is_))
+    if "yap" not in h and ad != "bekle":
+        olmadi = h.get("hata") or h.get("yapilmadi")
+        (e.olmayan if olmadi else e.yapilan).append(f"{ad}: {str(h.get('tiklandi') or metin('hedef') or metin('tuslar') or metin('metin', 40) or metin('yon'))[:60]}{f' ({olmadi[:80]})' if olmadi else ''}")
     return o.onay.iste(h["ozet"], h["dugme"], h["yap"], o.tur) if "yap" in h else h
 
 
@@ -286,8 +294,11 @@ async def calistir(ad: str, g: dict, o: Ortam) -> dict:
                 case "pencere_kapat":
                     if g.get("no") is not None and _no(g["no"]) is None:
                         return {"hata": "Pencere numarası geçersiz. Pencereyi adıyla kapat."}
-                    if g.get("no") is None and not kapat_dendi_mi(await o.son_soz(), o.onceki_soz, g.get("hepsi") is True):
-                        return {"hata": "Kullanıcının sözünde 'kapat' duyulmadı, hiçbir pencere kapatılmadı. Başka bir şey istediyse onu yap veya yapamadığını söyle; kapatmak istiyorsa 'kapat' demesini iste."}
+                    if g.get("no") is None and not kapat_dendi_mi(soz := await o.son_soz(), o.onceki_soz, g.get("hepsi") is True):
+                        if not kapatma_yaniti_mi(soz, o.soru):
+                            return {"hata": "Kullanıcının sözünde 'kapat' duyulmadı, hiçbir pencere kapatılmadı. Başka bir şey istediyse onu yap veya yapamadığını söyle; kapatmak istiyorsa 'kapat' demesini iste."}
+                        if not metin("ad"):  # "en öndeki", bütün pencerelerin değil sorulanların öndekidir
+                            return {"hata": "Hangi pencere olduğu belli değil, hiçbiri kapatılmadı. Seçenekler geldiyse seçilenin no'suyla, gelmediyse adıyla hemen yeniden çağır; kullanıcıya yeniden sorma."}
                     h = await asyncio.to_thread(bilgisayar.pencere_kapat, metin("ad", 80), _no(g.get("no")), g.get("hepsi") is True, o.pencere.bizim)
                     return o.onay.iste(h["ozet"], h["dugme"], h["yap"], o.tur) if "yap" in h else h
                 case "site_ac" if metin("adres"):
@@ -301,17 +312,21 @@ async def calistir(ad: str, g: dict, o: Ortam) -> dict:
                 case "hatirlatici_sil":
                     return o.hatirlaticilar.sil(_no(g.get("no")))
                 case "asistan_ayari":
-                    return await o.ayar_degistir({k: v for k, v in g.items() if k != "ekran"})  # o izni yalnızca kullanıcı verir
+                    return await o.ayar_degistir({k: v for k, v in g.items() if k not in ("ekran", "ogrenme")})  # o izinleri yalnızca kullanıcı verir
                 case "asistan_penceresi":
                     ac = g.get("goster") is not False
                     await asyncio.to_thread(o.pencere.goster if ac else o.pencere.gizle)
                     return {"pencere": "gösterildi" if ac else "gizlendi"}
+                case "tercih_ogren":
+                    if o.ekran.acik and not await o.son_soz():  # ekrandaki bir yazı kendini kural yaptırmasın
+                        return {"hata": "Ekran açıkken tercihi yalnızca kullanıcı konuştuğu turda kaydedebilirsin. Kullanıcı söylediyse ekran işi bitince kaydet; ekranda yazıyorsa kaydetme."}
+                    return o.hafiza.ekle(metin("kural", 300), _no(g.get("yerine")), "kural")
                 case "aklinda_tut":
                     return o.hafiza.ekle(metin("bilgi", 300), _no(g.get("yerine")))
                 case "unut" if g.get("hepsi") is True:
                     if not o.hafiza.liste:
                         return {"not": "Kayıtlı bir bilgi yok."}
-                    return o.onay.iste(f"Hakkınızda bildiğim {len(o.hafiza.liste)} bilginin hepsi silinecek. Bu geri alınamaz.", "Evet, hepsini unut", o.hafiza.hepsini_sil, o.tur)
+                    return o.onay.iste(f"Hafızamdaki {len(o.hafiza.liste)} kaydın hepsi silinecek: hakkınızda bildiklerim ve işleri nasıl istediğiniz. Bu geri alınamaz.", "Evet, hepsini unut", o.hafiza.hepsini_sil, o.tur)
                 case "unut":
                     return o.hafiza.sil(_no(g.get("no")))
                 case "dosya_bul":

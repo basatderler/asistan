@@ -16,7 +16,9 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as w
 from dataclasses import dataclass
+from functools import reduce
 
+import bilgisayar
 from bilgisayar import program, sade
 from hafiza import numara_gizli_mi
 from hazirlik import Guc, Hazirlik
@@ -44,14 +46,22 @@ GERI_ALINIR = {"mspaint.exe", "paintdotnet.exe", "winword.exe", "excel.exe", "po
 KUTU, BELGE = 50004, 50030  # UI Automation türleri: Edit, Document
 YAZI = (KUTU, BELGE)
 DUGME = (50000, 50005, 50011, 50031)  # Button, Hyperlink, MenuItem, SplitButton
+ADLI = (*DUGME, 50002, 50007, 50013, 50019, 50024)  # CheckBox, ListItem, RadioButton, TabItem, TreeItem
+_SEKIL = re.compile(r"\b(kare|daire|cember|dikdortgen|oval|elips|ucgen|cizgi|yildiz|ok|sekil|ciz\w*)")
+TUVAL = {"mspaint.exe": "image"}  # çizim alanının UI Automation kimliği
+YAKIN = 0.08  # ada göre düzeltme en çok ekran eninin bu kadarı uzağa gider
+_DOLGU = {"dugme", "dugmesi", "buton", "butonu", "arac", "araci", "simge", "simgesi", "ikon", "ikonu", "sekil", "sekli", "secenegi", "sekmesi", "menusu", "ve"}
+_ES = {"kare": "dikdortgen", "daire": "oval", "cember": "oval", "elips": "oval", "yuvarlak": "oval"}  # Paint'teki adları
 
 TUSLAR = {
-    "ctrl": 0x11, "shift": 0x10, "alt": 0x12, "enter": 0x0D, "tab": 0x09, "esc": 0x1B, "bosluk": 0x20, "space": 0x20, "backspace": 0x08, "delete": 0x2E, "home": 0x24, "end": 0x23,
+    "ctrl": 0x11, "shift": 0x10, "alt": 0x12, "enter": 0x0D, "tab": 0x09, "esc": 0x1B, "escape": 0x1B, "return": 0x0D, "del": 0x2E, "control": 0x11, "bosluk": 0x20, "space": 0x20, "backspace": 0x08, "delete": 0x2E, "home": 0x24, "end": 0x23,
     "pageup": 0x21, "pagedown": 0x22, "sol": 0x25, "left": 0x25, "yukari": 0x26, "up": 0x26, "sag": 0x27, "right": 0x27, "asagi": 0x28, "down": 0x28,
     **{f"f{i}": 0x6F + i for i in range(1, 12)}, **{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz0123456789"},
 }  # fmt: skip
 UZATILMIS = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2E}
 
+SECILI = "Yeni çizilen şekil seçili kalır ve renk değişince o da boyanır: rengi değiştirmeden önce çizim alanında boş bir yere bir kez tıkla. Esc kullanma, şekli siler."
+KAPALI = "Ekran kapalı, bu işlem yapılmadı. Önce ekran_ac aracını çağır, gelen görüntüye bakıp yeniden yap. Olmadan “yaptım” deme."
 ARAYA_GIRDI = {"yapilmadi": "Kullanıcı bu sırada fareyi veya klavyeyi kendisi kullandı. Yeni görüntüye bak ve kaldığın yerden sürdür."}
 
 
@@ -83,9 +93,34 @@ def kritik(*adlar: str) -> str:
     return next((a for a in adlar if len(a) <= 60 and _KRITIK.search(sade(a))), "")
 
 
+def _icinde(t: tuple[int, int, int, int, str], x: int, y: int, pay: int = 0) -> bool:
+    return t[0] - pay <= x <= t[2] + pay and t[1] - pay <= y <= t[3] + pay
+
+
+def _sozler(ad: str) -> set[str]:
+    return {k for k in sade(ad).split() if k not in _DOLGU}
+
+
+def ad_puani(ad: str, hedef: str) -> int:
+    """Düğmenin adı hedefte bütünüyle geçiyorsa kaç sözcük olduğu, geçmiyorsa 0."""
+    k = _sozler(ad)
+    return len(k) if k <= _sozler(hedef) else 0
+
+
+def adla_bul(hedef: str, burada: str, x: int, y: int, adlilar: list[tuple[str, int, int]], sinir: float) -> tuple[int, int] | None:
+    """Model küçük ve bitişik düğmelerde yanına basabiliyor. Basılacak yerdekinin adı tutmuyorsa yakındaki, adı tutan düğmenin ortası."""
+    es = " ".join(_ES.get(k, k) for k in sade(hedef).split())
+    for aranan in dict.fromkeys((hedef, es)):
+        yakin = [(-ad_puani(ad, aranan), abs(ax - x) + abs(ay - y), ax, ay) for ad, ax, ay in adlilar if abs(ax - x) + abs(ay - y) <= sinir]
+        en_iyi = min(yakin, default=(0, 0, 0, 0))
+        if (var := ad_puani(burada, aranan)) or en_iyi[0]:
+            return en_iyi[2:] if -en_iyi[0] > var else None
+    return None
+
+
 def engel(n: Nesne) -> str:
     if n.surec in UCBIRIM or n.surec == "explorer.exe" and sade(n.baslik) in ("calistir", "run") or "terminal" in sade(n.ad).split():
-        return "Komut satırında, Çalıştır penceresinde ve sistem araçlarında tıklanamaz ve yazılamaz. İstenen pencereyi kapatmaksa pencere_kapat aracını çağır; başka bir şeyse kullanıcıya bunu kendisinin yapması gerektiğini söyle."
+        return "Komut satırında, Çalıştır penceresinde ve sistem araçlarında tıklanamaz ve yazılamaz. İşin başka bir penceredeyse önce onun görünen bir yerine veya görev çubuğundaki simgesine tıkla. İstenen pencereyi kapatmaksa pencere_kapat aracını çağır; başka bir şeyse kullanıcıya bunu kendisinin yapması gerektiğini söyle."
     return ""
 
 
@@ -131,8 +166,10 @@ class EkranYok:
     """Ekran kullanılamıyor (test veya başka işletim sistemi)."""
 
     acik = False
-    durdu = ""
+    durdu = ipucu = ""
     havuz = None
+    yapilan: list[str] = []  # ekran açıldığından beri gerçekten olanlar
+    olmayan: list[str] = []
 
     def ac(self) -> dict:
         return {"hata": "Bu bilgisayarda ekran kullanılamıyor."}
@@ -162,6 +199,7 @@ class Ekran(EkranYok):
         self.son_kare, self.son_tiklar = 0, []  # modelin gördüğü son görüntünün özeti; o görüntüdeyken basılan yerler
         self.esc_bizden = 0.0  # Esc'e en son biz bastık
         self.mesgul = False  # fareyi veya klavyeyi şu an biz kullanıyoruz
+        self.ipucu = ""  # son görüntüyle birlikte modele söylenecek
         self.havuz = ThreadPoolExecutor(1, "ekran", aygit.baslat)
         self.yayin = ThreadPoolExecutor(1, "ekran-yayin", aygit.yayin_baslat)  # telefona giden görüntü işlemleri bekletmesin
         self.gozcu: threading.Thread | None = None
@@ -192,7 +230,7 @@ class Ekran(EkranYok):
         self.son_is = time.monotonic()
         if not self.acik:
             self.acik, self.durdu, self.adim, self.son_el = True, "", 0, 0.0
-            self.son_tiklar = []
+            self.son_tiklar, self.yapilan, self.olmayan = [], [], []
             self.gozcu = threading.Thread(target=self._gozle, daemon=True, name="ekran-gozcu")
             self.gozcu.start()
         return {"ekran": "açık", "not": "Görüntü hemen ardından geliyor. Onu görmeden işlem yapma."}
@@ -248,7 +286,13 @@ class Ekran(EkranYok):
         self.aygit.ekran_gitti_mi(bekle=True)
         kare = self.aygit.goruntu()
         self.son_kare = hash(kare)
+        self.ipucu = f"Çizim alanı {self._alan(t)}. Çizime bu alanın içinde başla. Programın bildirdiği seçili araç: “{t[4][:80]}”; istediğin bu değilse çizmeden önce onu seç. {SECILI}" if (t := self.aygit.tuval()) else ""
         return kare
+
+    def _alan(self, t: tuple[int, int, int, int, str]) -> str:
+        en, boy = self.aygit.boyut()
+        x1, y1, x2, y2 = round(t[0] / en * 1000), round(t[1] / boy * 1000), round(t[2] / en * 1000), round(t[3] / boy * 1000)
+        return f"x {x1}-{x2}, y {y1}-{y2}; ortası x {(x1 + x2) // 2}, y {(y1 + y2) // 2}"
 
     def _bosuna_mi(self, x: float, y: float, tur: str) -> bool:
         """Aynı yere iki kez basıldı ve ekran hiç değişmedi mi? Donmuş pencerede model aynı yere durmadan basabiliyor."""
@@ -258,7 +302,7 @@ class Ekran(EkranYok):
 
     def _yap(self, is_: Callable[[], dict]) -> dict:
         if not self.acik:
-            return {"hata": self.durdu or "Ekran kapalı. Önce ekran_ac aracını çağır."}
+            return {"hata": self.durdu or KAPALI}
         if self.adim >= EN_COK_ADIM:
             self.kapat("İş çok uzun sürdüğü için durduruldu.")
             return {"hata": f"{EN_COK_ADIM} adımda bitmedi, durduruldu. Nerede kaldığını söyle, sürdüreyim mi diye sor."}
@@ -343,10 +387,16 @@ class Ekran(EkranYok):
             n = self.aygit.nesne(px, py)
             if neden := self._engel(n):
                 return {"hata": neden}
+            ek = {}
+            if n.tur != KUTU and not ad_puani(n.ad, hedef) == len(_sozler(hedef)) and (yer := adla_bul(hedef, n.ad, px, py, self.aygit.adlilar(n.pencere), self.aygit.boyut()[0] * YAKIN)):
+                dogru = self.aygit.nesne(*yer)  # denetim ve onay, gerçekten basılacak olan için yapılır
+                if dogru.pencere == n.pencere and dogru.ad and dogru.ad != n.ad:
+                    ek = {"not": f"Verdiğin noktada “{n.ad[:40] or 'başka bir şey'}” vardı, yakındaki “{dogru.ad[:40]}” düğmesine basıldı."}
+                    (px, py), n = yer, dogru
 
             def bas() -> dict:
                 self._bas(px, py, tur)
-                return {"tiklandi": n.ad[:80] or hedef}
+                return {"tiklandi": n.ad[:80] or hedef, **ek}
 
             # Windows sayfanın içini söyleyemiyorsa (yalnız "belge" diyorsa) modelin söylediği ada bakılır
             if tur != "sag" and n.tur != KUTU and (ad := kritik(*(() if n.tur == BELGE else (n.ad,)), hedef)):
@@ -388,6 +438,8 @@ class Ekran(EkranYok):
             n = self.aygit.odak()
             if neden := self._engel(n):
                 return {"hata": neden}
+            if kodlar == [0x1B] and self.aygit.tuval():  # Paint'te Esc, yeni çizilen şekli siliyor
+                return {"hata": f"Esc'e basılmadı. {SECILI} Bir şekli gerçekten silmek için delete veya ctrl+z kullan."}
 
             def bas() -> dict:
                 if 0x1B in kodlar:
@@ -423,6 +475,12 @@ class Ekran(EkranYok):
                 return {"hata": neden}
             if _COP.search(sade(f"{varis.ad} {varis.baslik} {hedef}")):
                 return {"hata": "Çöpe sürüklenmez. Dosya silmek için dosya_sil aracını kullan."}
+            # Kalınlık sürgüsü ve kaydırma çubuğu tuvalin dışında sürüklenir: onlara karışma
+            if (t := self.aygit.tuval()) and "pencere" not in sade(hedef) and (_icinde(t, ax, ay) or _icinde(t, bx, by) or _SEKIL.search(sade(hedef))):
+                if not _icinde(t, ax, ay, 12):
+                    return {"hata": f"Başlangıç noktası çizim alanının dışında: hiçbir şey çizilmedi, geri alma. Çizim alanı {self._alan(t)}; {t[2] - t[0]}x{t[3] - t[1]} piksel. Başlangıcı bu alanın içinden seçip yeniden çiz."}
+                if not _icinde(t, bx, by, 12):
+                    return {"hata": f"Bitiş çizim alanının dışında kalıyor: hiçbir şey çizilmedi, geri alma. Bu başlangıçtan sağa en çok {max(0, t[2] - ax)}, aşağı en çok {max(0, t[3] - ay)} piksel yer var. Boş ve yeterli bir yer seç; yoksa sığacak kadar küçük çiz ve küçülttüğünü söyle."}
             self._git(ax, ay)
             self.aygit.dugme("sol", True)  # yarıda kalırsa `birak` düğmeyi bırakır
             time.sleep(0.08)
@@ -626,6 +684,36 @@ class Windows:
     def odak(self) -> Nesne:
         return self._nesne(self.u.GetForegroundWindow(), self.uia.GetFocusedElement)
 
+    def adlilar(self, h: int) -> list[tuple[str, int, int]]:
+        """Penceredeki görünen düğme ve seçeneklerin adı ile ortası."""
+        a = self.uia
+        try:
+            istek = a.CreateCacheRequest()
+            istek.AddProperty(30001)  # BoundingRectangle
+            istek.AddProperty(30005)  # Name
+            tur = reduce(a.CreateOrCondition, (a.CreatePropertyCondition(30003, t) for t in ADLI))
+            gorunen = a.CreateAndCondition(tur, a.CreatePropertyCondition(30022, False))  # IsOffscreen
+            hepsi = a.ElementFromHandle(h).FindAllBuildCache(4, gorunen, istek)  # Descendants
+            liste = [(e.CachedName or "", e.CachedBoundingRectangle) for e in map(hepsi.GetElement, range(hepsi.Length))]
+        except Exception as hata:  # COMError: pencere kapandı veya yanıt vermiyor
+            log.info("Penceredeki düğmeler okunamadı: %s", type(hata).__name__)
+            return []
+        return [(ad, (r.left + r.right) // 2, (r.top + r.bottom) // 2) for ad, r in liste if ad and r.right > r.left]
+
+    def tuval(self) -> tuple[int, int, int, int, str] | None:
+        """Öndeki pencere bir çizim programıysa çizim alanının görünen yeri ve adı. Paint adında seçili aracı söyler."""
+        h, pid = self.u.GetForegroundWindow(), w.DWORD()
+        self.u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        if not (kimlik := TUVAL.get(program(pid.value))):
+            return None
+        try:
+            e = self.uia.ElementFromHandle(h).FindFirst(4, self.uia.CreatePropertyCondition(30011, kimlik))  # AutomationId
+            r, ad = e.CurrentBoundingRectangle, e.CurrentName or ""
+        except Exception as hata:  # COMError veya bulunamadı: çizim alanı bilinmeden de çalışılır
+            log.info("Çizim alanı okunamadı: %s", type(hata).__name__)
+            return None
+        return (r.left, r.top, r.right, r.bottom, ad) if r.right > r.left else None
+
     def one(self, h: int) -> None:
         self.u.SetForegroundWindow(h)
 
@@ -669,7 +757,8 @@ class Windows:
         s = _SonGirdi(ctypes.sizeof(_SonGirdi))
         self.u.GetLastInputInfo(ctypes.byref(s))
         yeni, self.gorulen = self.gorulen not in (None, s.an), s.an
-        return yeni and 40 < ((s.an - self.bizden) & 0xFFFFFFFF) < 0x80000000
+        one_alma = abs(((s.an - bilgisayar.girdi_ani + 0x80000000) & 0xFFFFFFFF) - 0x80000000) <= 40  # pencereyi öne alırken yollanan boş hareket
+        return yeni and not one_alma and 40 < ((s.an - self.bizden) & 0xFFFFFFFF) < 0x80000000
 
     def esc_basili(self) -> bool:
         return bool(self.u.GetAsyncKeyState(0x1B) & 0x8000)

@@ -37,6 +37,9 @@ Hangi tarayıcıyı kullandığın fark etmez: pencere, Windows'un WebView2 bile
   - Gönder, Sil, Öde, Paylaş gibi düğmelere ve mesaj kutusunda Enter'a basmadan önce "evet" demeni bekler. Şifre kutusuna, komut satırına ve kendi penceresine dokunmaz.
   - Ekran görüntüleri Gemini'ye gider, bu bilgisayara kaydedilmez. Ücretsiz anahtarda Google bunları ürünlerini geliştirmek için kullanabilir ve görevliler görebilir: o sırada özel bir şey açık olmasın.
 - **Pencere kapat:** "PowerShell'i kapat", "bu pencereyi kapat". Ekran izni gerekmez, komut satırı dahil her pencerede çalışır ve X'e basmakla aynıdır: kaydedilmemiş iş varsa program yine sorar. Birden çok pencere uyarsa veya bir tarayıcı sekmesinin adı söylenirse önce sorar, "bütün pencereleri kapat" için "evet" bekler.
+- **Tarzını öğret:** "Bundan sonra daha kısa yanıt ver", "site açınca ayrıca tarayıcı açma" gibi düzeltmelerini kural olarak yazar ve sonraki konuşmalarda da uyar.
+  - Konuşma bitince günlüğe bakıp yinelenen alışkanlıklarını bulur ve "hep böyle yapayım mı?" diye sorar. Onaylamadığına uymaz.
+  - Hepsi pencerede, **Hakkımda bildiklerin** altındadır; oradan silebilir, alışkanlık aramayı kapatabilirsin. Kurallar onay adımlarını kaldıramaz.
 - **Telefondan kullan:** Android uygulaması `android/` klasöründe. Telefon bilgisayara yalnızca Tailscale üzerinden ulaşır, internete kapı açılmaz.
   1. Telefonda ve bilgisayarda Tailscale aynı hesapla açık olsun.
   2. Bilgisayardaki pencerede **Telefon bağla**, sonra **Kod al**. Kod 5 dakika ve tek kullanım geçerlidir.
@@ -52,6 +55,7 @@ Hangi tarayıcıyı kullandığın fark etmez: pencere, Windows'un WebView2 bile
 
 - Konuşurken sesin, ekranı kullandırırken ekran görüntüleri Google'ın Gemini hizmetine gider. "Asistan" denmesi beklenirken ses bilgisayardan çıkmaz.
 - Ayarlar, hatırlatıcılar, hafıza ve konuşma günlüğü yalnızca bilgisayarında, `%USERPROFILE%\.asistan` klasöründe durur. Gemini anahtarı Windows Kimlik Bilgileri Yöneticisi'ndedir.
+- “Alışkanlıklarımı bulup önersin” açıkken (başta açıktır) son iki haftanın yazıya dökülmüş konuşmaları, konuşma bitince ara sıra bir kez daha Gemini'ye gider. Kullanılan araçların yalnızca adı eklenir; şifre ve kart numarasına benzeyen sözler gönderilmez.
 - Hava durumu, döviz kuru ve arama için sorgular ilgili internet hizmetlerine gider.
 
 ## Kaynaktan çalıştırma
@@ -70,7 +74,7 @@ uv sync
 - **Test:** `uv run pytest`. Sayfa testleri için Google Chrome kurulu olmalı.
 - **Kurulum dosyası:** `powershell -ExecutionPolicy Bypass -File paket\paketle.ps1`, çıktı `dist` klasöründe. [Inno Setup 6](https://jrsoftware.org/isinfo.php) ve ses modeli gerekir.
 - **Telefon uygulaması:** `android` klasöründe `gradlew :app:testDebugUnitTest :app:assembleRelease`, çıktı `app/build/outputs/apk/release/app-release.apk`. İmza için `android/asistan.jks` ve `android/keystore.properties` gerekir; ikisi de depoda yok, yedeğini ayrı sakla. Kaybolursa telefondaki uygulama güncellenemez, kaldırılıp yeniden kurulur. `-Pdeneme` yalnızca öykünücü içindir, telefona o sürümü kurma.
-- **Model:** Gemini modeli `ASISTAN_MODEL` ortam değişkeniyle değiştirilebilir.
+- **Model:** Gemini modeli `ASISTAN_MODEL`, alışkanlık arayan metin modeli `ASISTAN_METIN_MODELI` ortam değişkeniyle değiştirilebilir.
 - **Dallar:** Geliştirme `develop` dalında yapılır, `main` her zaman yayımlanan son sürümdür. Sürümler `v1.0.0` biçiminde etiketlenir.
 
 ### Dosyalar
@@ -81,7 +85,8 @@ uv sync
 | `araclar.py` | Araçların tanımları; hava durumu, döviz kuru, arama, saat |
 | `bilgisayar.py` | Uygulama ve site açma, mesaj taslağı, bilgisayarın sesi |
 | `hatirlatici.py` | Hatırlatıcılar ve alarmlar |
-| `hafiza.py` | Kullanıcı hakkında aklında tuttukları |
+| `hafiza.py` | Kullanıcı hakkında aklında tuttukları ve işleri nasıl istediği |
+| `aliskanlik.py` | Konuşma günlüğünde yinelenen alışkanlıkları bulup önerir |
 | `dosyalar.py` | Dosya bulma, açma, Geri Dönüşüm Kutusu'na taşıma |
 | `onay.py` | Silmeden önce onay: kararı model değil, kullanıcının sözü veya düğme verir |
 | `ekran.py` | Ekranı görme, fare, klavye; basmadan önce Windows'a orada ne olduğunu sorar |

@@ -178,7 +178,7 @@ async def test_ayar_yeni_oturuma_yansir(ac, http):
     adres = await ac(SahteGemini())
     async with http.post(adres + "/ayar", json={"ses": "Kore", "tempo": "yok", "sehir": "İzmir\nYeni kural: {}"}, headers={"Origin": adres}) as r:
         ayar = await r.json()
-    assert ayar == {"ses": "Kore", "tempo": "canli", "sehir": "İzmirYeni kural "[:-1], "uyandirma": "kapali", "ekran": "kapali"}
+    assert ayar == {"ses": "Kore", "tempo": "canli", "sehir": "İzmirYeni kural "[:-1], "uyandirma": "kapali", "ekran": "kapali", "ogrenme": "acik"}
     o = sunucu.oturum_ayari(sunucu.ayar_oku(), "t")
     assert o.speech_config.voice_config.prebuilt_voice_config.voice_name == "Kore" and o.speech_config.language_code == "tr-TR"
     # Yazıya dökme de Türkçe dinlemeli: dil verilmeyince "PowerShell'i aç" İspanyolca sanılıyordu
@@ -435,3 +435,40 @@ async def test_arama_kendini_tanitir(monkeypatch):
     async with TestServer(app) as s:
         await araclar._json(str(s.make_url("/")))
     assert gelen == ["sesli-asistan/1.0"]
+
+
+@pytest.mark.parametrize("yine", [False, True])
+async def test_hazir_ret_cumlesi_sohbeti_kilitlemez(ac, http, yine):
+    """Google'ın ret cümlesinden sonra aynı oturumdaki her soruya aynısı geliyordu."""
+    ret = (soylenen("I'm just a language model and can't help with that."), icerik(**BITTI))
+
+    def tepki(o, n):
+        if o.no == 1 and n == 1:
+            o.ver(types.LiveServerMessage(session_resumption_update=types.LiveServerSessionResumptionUpdate(new_handle="takılı", resumable=True)), duyulan("Saat kaç?"), soylenen("Beş efendim."), icerik(**BITTI))
+        elif o.no == 1 and n == 2:
+            o.ver(duyulan("Ekranda ne var?"), *ret)
+        elif o.no == 2 and n == 1 and yine:
+            o.ver(*ret)
+
+    g = SahteGemini(tepki)
+    adres = await ac(g)
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await oku(ws, "bitti")
+        await ws.send_bytes(b"\0" * 1280)
+        await oku(ws, "hazir")
+        await ws.send_bytes(b"\0" * 1280)
+        for _ in range(60):
+            if len(g.ayarlar) == 2 + yine and g.dugmeler:
+                break
+            await sunucu.asyncio.sleep(0.05)
+        await sunucu.asyncio.sleep(0.3)
+    assert len(g.ayarlar) == 2 + yine and g.ayarlar[1].session_resumption.handle is None
+    assert [m for _, t in g.gecmis for _, m in t][:2] == ["Saat kaç?", "Beş efendim."] and "language model" not in str(g.gecmis) and "Ekranda ne var" not in str(g.gecmis)
+    assert [t[0][1] for _, t in g.dugmeler] == [sunucu.RET_SOZU]  # bir kez, Türkçe açıklar; açıklama da reddedilirse yinelemez
+    assert len([k for k in gunluk() if "ret" in k]) == 1 + yine
+
+
+@pytest.mark.parametrize("soz, ret", [("I'm just a language model and can't help with that.", True), ("I’m sorry, but I can’t help with that.", True), ("As a large language model, I", True), ("İngilizcesi şöyle: I'm just a language model.", False), ("Ben bir dil modeliyim efendim.", False), ("I'm fine demek, iyiyim demektir.", False)])
+def test_ret_cumlesi_taninir(soz, ret):
+    assert bool(sunucu.RET.match(soz)) is ret

@@ -25,6 +25,7 @@ async def test_uygulama_acildi_demeden_once_penceresini_gorur(monkeypatch, ortam
     acilan, pencereler = [], {1: "Eski"}
     monkeypatch.setattr(bilgisayar, "uygulamalar", lambda yenile=False: LISTE)
     monkeypatch.setattr(bilgisayar, "_pencereler", lambda: dict(pencereler))
+    monkeypatch.setattr(bilgisayar, "one_getir", lambda h: True)
     monkeypatch.setattr(bilgisayar.os, "startfile", lambda k: (acilan.append(k), pencereler.update({2: "Hesap Makinesi"})))
     assert await araclar.calistir("uygulama_ac", {"ad": "hesap makinesi"}, ortam) == {"acildi": True, "uygulama": "Hesap Makinesi"}
     assert acilan == ["shell:AppsFolder\\id-Hesap Makinesi"]
@@ -33,6 +34,18 @@ async def test_uygulama_acildi_demeden_once_penceresini_gorur(monkeypatch, ortam
     monkeypatch.setattr(bilgisayar.ctypes.windll.user32, "GetForegroundWindow", lambda: 1)
     assert bilgisayar.uygulama_ac("ayarlar")["acildi"] == "belirsiz"
     assert "yüklü değil" in bilgisayar.uygulama_ac("Telegram")["hata"] and "secenekler" in bilgisayar.uygulama_ac("git")
+
+
+def test_arkada_acilan_pencere_one_getirilir(monkeypatch):
+    pencereler, one = {1: "Terminal"}, []
+    monkeypatch.setattr(bilgisayar, "_pencereler", lambda: dict(pencereler))
+    monkeypatch.setattr(bilgisayar.os, "startfile", lambda k: pencereler.update({2: "Paint"}))
+    monkeypatch.setattr(bilgisayar.ctypes.windll.user32, "GetForegroundWindow", lambda: 1)
+    monkeypatch.setattr(bilgisayar, "one_getir", one.append)
+    assert bilgisayar.ac_ve_gor("paint") and one == [2]
+    monkeypatch.setattr(bilgisayar.os, "startfile", lambda k: pencereler.update({3: "Paint"}))
+    monkeypatch.setattr(bilgisayar.ctypes.windll.user32, "GetForegroundWindow", lambda: max(pencereler))
+    assert bilgisayar.ac_ve_gor("paint") and one == [2]  # kendiliğinden öne geldi
 
 
 GERCEK_KAPAT = bilgisayar._kapat
@@ -99,6 +112,24 @@ async def test_kapat_denmeden_pencere_kapanmaz(monkeypatch, ortam, soz, onceki, 
         return soz
 
     ortam.son_soz, ortam.onceki_soz, m = son_soz, onceki, Masa(monkeypatch, PENCERELER[0])
+    s = await araclar.calistir("pencere_kapat", {"ad": "PowerShell", **g}, ortam)
+    assert (m.kapanan, "hata" in s) == (([1], False) if kapanir else ([], True))
+
+
+HANGISI = "Birden fazla Chrome penceresi açık, hangisini kapatmamı istersiniz efendim?"
+
+
+@pytest.mark.parametrize("soru, soz, g, kapanir", [
+    ("Fazlalık olanı kapatmamı ister misiniz?", "Evet.", {}, True), ("Öteki sekmeler de kapanacak efendim. Onaylıyor musunuz?", "Evet, onaylıyorum.", {}, True), ("PowerShell'i kapatayım mı?", "Evet.", {}, True), (HANGISI, "İkincisi.", {}, True),
+    (HANGISI, "En öndeki.", {"ad": ""}, False),  # hangisi olduğunu numarayla söylemeli
+    ("Fazlalık olanı kapatmamı ister misiniz?", "Hayır.", {}, False), ("Fazlalık olanı kapatmamı ister misiniz?", "Chrome'u küçült.", {}, False), (HANGISI, "Hiçbirini.", {}, False), (HANGISI, "Küçült onu.", {}, False), (HANGISI, "Bugün hava nasıl olacak acaba, yağmur yağar mı?", {}, False),
+    ("Chrome'u kapattım efendim.", "Evet.", {}, False), ("Hava durumunu söyleyeyim mi?", "Evet.", {}, False), ("", "Evet.", {}, False),
+])  # fmt: skip
+async def test_kapatayim_mi_sorusuna_yanit_yeter(monkeypatch, ortam, soru, soz, g, kapanir):
+    async def son_soz():
+        return soz
+
+    ortam.son_soz, ortam.soru, m = son_soz, soru, Masa(monkeypatch, PENCERELER[0])
     s = await araclar.calistir("pencere_kapat", {"ad": "PowerShell", **g}, ortam)
     assert (m.kapanan, "hata" in s) == (([1], False) if kapanir else ([], True))
 

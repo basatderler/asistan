@@ -138,6 +138,22 @@ async def test_onay_dugmesi_ve_hafiza(ac, sayfa, ayri_dizin, tmp_path):
     await sayfa.screenshot(path=tmp_path / "hafiza.png")
     await sayfa.click("#bilinenler li:nth-child(2) button")
     await expect(sayfa.locator("#bilinenler li")).to_have_count(1)
+    await expect(sayfa.locator("#tercihler")).to_be_hidden()
+    h = ac.son["hafiza"]
+    h.ekle("Paint'te renk değiştirmeden önce çizilen şeklin seçimini kaldır", tur="kural")
+    h.ekle("Site açması istenince yalnızca siteyi aç, ayrıca tarayıcı açma", tur="oneri")
+    await expect(sayfa.locator("#hafizaac")).to_have_text("Hakkımda bildiklerin (2, 1 öneri)")
+    await sayfa.screenshot(path=tmp_path / "tercih.png")
+    await sayfa.click("#oneriler button >> nth=0")
+    await expect(sayfa.locator("#tercihler li")).to_have_count(2)
+    await expect(sayfa.locator("#oneriler")).to_be_hidden()
+    await sayfa.click("#ogrenme")
+    await expect(sayfa.locator("#ogrenme")).not_to_be_checked()
+    for _ in range(50):
+        if sunucu.ayar_oku()["ogrenme"] == "kapali":
+            break
+        await sayfa.wait_for_timeout(50)
+    assert sunucu.ayar_oku()["ogrenme"] == "kapali"
     await sayfa.click("#hafizakapat")
     await sayfa.click("#dugme")
     await expect(sayfa.locator("#onay")).to_be_visible()
