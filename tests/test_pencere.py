@@ -174,6 +174,34 @@ async def test_tekrarlayan_alarm_tamam_deyince_surer(ac, sayfa, ayri_dizin):
     assert [(k["no"], k["caliyor"]) for k in h.liste] == [(1, False)]
 
 
+async def test_araya_giren_hatirlatma_alarmi_kisaltmaz_susturulan_alarm_kesilir(ac, sayfa, ayri_dizin):
+    ayri_dizin[sunucu.KASA] = IYI
+    adres = await ac(SahteGemini())
+    h = ac.son["hatirlaticilar"]
+    await sayfa.clock.install()
+    await sayfa.add_init_script("window.vurus = 0; const o = AudioContext.prototype.createOscillator; AudioContext.prototype.createOscillator = function () { window.vurus++; return o.call(this); }; speechSynthesis.speak = () => {}")
+    await sayfa.goto(adres)
+    await expect(sayfa.locator("#kuruluac")).to_have_text("Hatırlatıcılar")
+    kayit = lambda no, metin, alarm: {"no": no, "metin": metin, "zaman": "2026-01-01T07:00:00", "alarm": alarm, "caliyor": True, "gecikti": False}  # noqa: E731
+
+    async def vurus(sn: int) -> int:
+        once = await sayfa.evaluate("window.vurus")
+        await sayfa.clock.run_for(sn * 1000)
+        return (await sayfa.evaluate("window.vurus") - once) // 2  # her vuruş iki ses
+
+    h.liste.append(kayit(1, "Uyan", True))
+    h.degisti()
+    await expect(sayfa.locator("#calan")).to_have_text("Uyan")
+    assert await vurus(6) == 4
+    h.liste.append(kayit(2, "İlaç", False))
+    h.degisti()
+    await expect(sayfa.locator("#calan")).to_have_text("Uyan\nİlaç")
+    assert await vurus(15) == 10  # ikinci vuruşta susmadı
+    h.sustur(1)
+    await expect(sayfa.locator("#calan")).to_have_text("İlaç")
+    assert await vurus(15) == 0
+
+
 async def test_hatirlatici_silmeyi_baska_site_isteyemez(ac):
     adres = await ac(SahteGemini())
     h = ac.son["hatirlaticilar"]

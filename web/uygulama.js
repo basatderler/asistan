@@ -383,6 +383,7 @@ $('uyantest').onclick = () => {
 
 let calan = [];
 let zil = 0;
+let kalan = 0; // zilin kaç kez daha vuracağı
 
 const zamani = (h) => h.zaman + (h.tekrar ? ` (${h.tekrar})` : '');
 
@@ -410,8 +411,11 @@ function hatirlaticilar(liste) {
   kuruluGoster(bekleyen);
   const yeni = liste.filter((h) => h.caliyor && !calan.some((c) => c.no === h.no && c.an === h.an)); // kapatılmayan tekrarlayan, sonraki zamanında yeniden çalar
   calan = liste.filter((h) => h.caliyor);
+  if (!calan.some((h) => h.alarm && !h.gecikti) && kalan > 2) kalan = 0; // alarm susturuldu, yanında çalan hatırlatma duruyor
+  if (!kalan) clearInterval(zil);
   if (!calan.length) {
     clearInterval(zil);
+    kalan = 0;
     speechSynthesis.cancel();
     sagir = false;
     $('hatirlatma').close();
@@ -425,7 +429,7 @@ function hatirlaticilar(liste) {
 
 function zilCal(yeni) {
   const ses = new AudioContext();
-  let kalan = yeni.some((h) => h.alarm && !h.gecikti) ? 40 : 2; // alarm yaklaşık bir dakika çalar
+  kalan = Math.max(kalan, yeni.some((h) => h.alarm && !h.gecikti) ? 40 : 2); // alarm yaklaşık bir dakika çalar; araya giren hatırlatma onu kısaltmaz
   const vur = () => {
     [880, 1175].forEach((hz, i) => {
       const [o, g, t] = [ses.createOscillator(), ses.createGain(), ses.currentTime + i * 0.18];

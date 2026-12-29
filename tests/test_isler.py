@@ -261,7 +261,7 @@ def test_tekrarlayanin_sonraki_zamani(tekrar, asil, sonra, beklenen):
     "g, zaman, tekrar",
     [(dict(tekrar="her_gun", saat="07:00"), "bugün 07:00", "her gün"), (dict(tekrar="her_gun", saat="05:00", gun="bugün"), "yarın 05:00", "her gün"), (dict(tekrar="her_gun", saat="07:00", gun="Cuma"), "01.01.2027 Cuma 07:00", "her gün"),
      (dict(tekrar="hafta_ici", saat="07:00", gun="2027-01-02"), "04.01.2027 Pazartesi 07:00", "hafta içi her gün"), (dict(tekrar="hafta_sonu", saat="00:00"), "02.01.2027 Cumartesi 00:00", "hafta sonu her gün"),
-     (dict(tekrar="her_hafta", saat="09:00", gun="salı"), "yarın 09:00", "her Salı"), (dict(tekrar="her_hafta", saat="05:00"), "yarın 05:00", "her Salı"), (dict(tekrar="her_hafta", saat="05:00", gun="Pazartesi"), "04.01.2027 Pazartesi 05:00", "her Pazartesi"),
+     (dict(tekrar="her_hafta", saat="09:00", gun="salı"), "yarın 09:00", "her Salı"), (dict(tekrar="her_hafta", saat="05:00", gun="Pazartesi"), "04.01.2027 Pazartesi 05:00", "her Pazartesi"),
      (dict(tekrar="her_ay", saat="09:00", gun="2027-01-15"), "15.01.2027 Cuma 09:00", "her ayın 15'i"), (dict(tekrar="her_ay", saat="09:00", gun="2026-12-15"), "15.01.2027 Cuma 09:00", "her ayın 15'i"), (dict(tekrar="her_ay", saat="09:00", gun="yarın"), "yarın 09:00", "her ayın 29'u")],
 )  # fmt: skip
 def test_tekrarlayan_kurulur(tmp_path, saat, g, zaman, tekrar):
@@ -270,7 +270,7 @@ def test_tekrarlayan_kurulur(tmp_path, saat, g, zaman, tekrar):
     assert [(x["zaman"], x["tekrar"]) for x in h.goster()] == [(zaman, tekrar)]
 
 
-@pytest.mark.parametrize("g", [dict(tekrar="her_gun", dakika_sonra=10), dict(tekrar="her_gun", saat="07:00", dakika_sonra=10), dict(tekrar="her_gun"), dict(tekrar="iki_saatte_bir", saat="07:00"), dict(tekrar="her_ay", saat="07:00", gun="ayın 15'i")])
+@pytest.mark.parametrize("g", [dict(tekrar="her_gun", dakika_sonra=10), dict(tekrar="her_gun", saat="07:00", dakika_sonra=10), dict(tekrar="her_gun"), dict(tekrar="iki_saatte_bir", saat="07:00"), dict(tekrar="her_ay", saat="07:00", gun="ayın 15'i"), dict(tekrar="her_ay", saat="07:00"), dict(tekrar="her_hafta", saat="07:00")])
 def test_tekrarlayan_anlasilmazsa_kurulmaz(tmp_path, g):
     h = Hatirlaticilar(tmp_path / "h.json")
     assert "hata" in h.kur("Uyan", **g) and h.liste == []
@@ -294,7 +294,7 @@ def test_tekrarlayan_susturulunca_surer_erteleme_saatini_kaydirmaz(tmp_path, saa
     saat("2026-12-29T07:00:01")
     assert h.zamani_gelen()
     h.ertele(1)
-    assert h.goster()[0]["zaman"] == "bugün 07:05" and not h.zamani_gelen()
+    assert (h.goster()[0]["zaman"], h.goster()[0]["tekrar"]) == ("bugün 07:05", "her gün 07:00") and not h.zamani_gelen()
     h = Hatirlaticilar(yol)  # erteleme sürerken program yeniden açıldı
     saat("2026-12-29T07:05:02")
     assert h.zamani_gelen()
@@ -339,7 +339,12 @@ async def test_tekrarlayani_susturmak_ile_silmek_ayridir(ortam, saat):
     saat("2026-12-28T07:00:01")
     h.zamani_gelen()
     assert (await sil(no=1))["susturuldu"][0]["siradaki"] == "yarın 07:00" and len(h.liste) == 1
-    s = await sil(no=1)  # çalmıyorken no ile
+    assert "silinmedi" in (await sil(no=1))["hata"] and len(h.liste) == 1  # "sustur", kullanıcı Tamam'a bastıktan sonra ulaştı
+    h.kur("Çay", saat="15:00")
+    s = await sil()  # yanında başka kayıt varken de
+    assert "çalan yok" in s["hata"] and "silinmedi" in s["hata"] and len(h.liste) == 2
+    assert (await sil(no=2))["silindi"] == ["Çay"]
+    s = await sil(no=1, tamamen=True)
     assert s["silindi"] == ["Uyan"] and "tamamen silindi" in s["not"] and h.liste == []
     await kur()
     await kur(metin="İlaç")
@@ -348,6 +353,36 @@ async def test_tekrarlayani_susturmak_ile_silmek_ayridir(ortam, saat):
     assert "hata" in await sil(tamamen=True) and "hata" in await sil(no="1", tamamen=True) and len(h.liste) == 2  # hangisi belli değil
     assert (await sil(no=1, tamamen=True))["silindi"] == ["Uyan"]
     assert (await sil(tamamen=True))["silindi"] == ["İlaç"] and h.liste == []
+
+
+def test_calarken_kapanan_program_acilinca_gecikmeyi_soyler(tmp_path, saat):
+    yol = tmp_path / "h.json"
+    h = Hatirlaticilar(yol)
+    h.kur("Uyan", alarm=True, tekrar="her_hafta", saat="09:00", gun="Pazartesi")
+    h.kur("Çay", saat="09:00")
+    saat("2026-12-28T09:00:01")
+    assert h.zamani_gelen()
+    saat("2026-12-30T10:00")
+    h = Hatirlaticilar(yol)
+    assert h.zamani_gelen()  # pencere yeniden gösterilir
+    assert [(x["caliyor"], x["gecikti"]) for x in h.goster()] == [(True, True)] * 2
+
+
+def test_saat_ileri_gidip_duzelince_alarm_susmaz(tmp_path, saat):
+    h = Hatirlaticilar(tmp_path / "h.json")
+    h.kur("Uyan", alarm=True, tekrar="her_gun", saat="07:00")
+    h.kur("Sınav", tekrar="her_gun", saat="08:00", gun="2027-01-20")  # ileri bir günde başlayan kaymaz
+    saat("2027-01-15T12:00")  # yanlış
+    assert h.zamani_gelen()
+    h.sustur()
+    saat("2026-12-28T12:00")
+    assert not h.zamani_gelen()
+    assert [x["zaman"] for x in h.goster()] == ["yarın 07:00", "20.01.2027 Çarşamba 08:00"]
+    saat("2026-12-29T07:00:01")
+    assert h.zamani_gelen()
+    h.sustur()
+    saat("2026-12-29T06:59:59")  # saat eşitlenirken iki saniye geri geldi
+    assert not h.zamani_gelen() and h.liste[0]["zaman"] == "2026-12-30T07:00:00"
 
 
 def test_eski_ve_taninmayan_kayitlar_tek_seferlik_sayilir(tmp_path, saat):
