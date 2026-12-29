@@ -11,7 +11,7 @@ import pytest
 import sunucu
 from aiohttp import web
 from aiohttp.test_utils import TestServer, unused_port
-from conftest import BITTI, IYI, SahteGemini, arac, duyulan, icerik, ses, soylenen
+from conftest import ANAHTAR, BITTI, IYI, SahteGemini, arac, duyulan, icerik, ses, soylenen
 from google.genai import errors, types
 from pencere import PencereYok
 
@@ -37,7 +37,7 @@ def gunluk():
 
 @pytest.fixture
 async def http():
-    async with aiohttp.ClientSession() as s:
+    async with aiohttp.ClientSession(cookies={sunucu.CEREZ: ANAHTAR}) as s:  # Asistan'ın kendi penceresi gibi
         yield s
 
 

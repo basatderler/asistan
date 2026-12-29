@@ -18,6 +18,7 @@ from hatirlatici import Hatirlaticilar
 from onay import Onay
 
 IYI = "AIza" + "a1B2" * 9
+ANAHTAR = "testteki-pencere-anahtari"  # asıl sunucu her açılışta yenisini üretir
 
 
 def icerik(**k) -> types.LiveServerMessage:
@@ -134,6 +135,7 @@ def ayri_dizin(tmp_path, monkeypatch):
     monkeypatch.setattr(pencere, "_bip", yasak)
     monkeypatch.setattr(pencere, "_iletiyi_kapat", yasak, raising=False)
     monkeypatch.setattr(bilgisayar, "uyku_sn", lambda: 0)  # bu bilgisayarın güç ayarı sonucu değiştirmesin
+    monkeypatch.setattr(sunucu, "uyar", yasak)
     monkeypatch.setattr(bilgisayar.os, "startfile", yasak)
     monkeypatch.setattr(bilgisayar.webbrowser, "open", yasak)
     monkeypatch.setattr(bilgisayar, "_hoparlor", yasak)
@@ -171,6 +173,7 @@ async def ac(aiohttp_server):
 
         kapi = unused_port()
         _ac.son = sunucu.uygulama(gemini.baglan, dene or kabul, kapi, uyandirici, ada, pencere, ekran, durdurucu, tailscale, unused_port(), danis or danisilmaz)
+        _ac.son["pencere_anahtari"] = ANAHTAR
         await aiohttp_server(_ac.son, port=kapi)
         return f"http://127.0.0.1:{kapi}"
 

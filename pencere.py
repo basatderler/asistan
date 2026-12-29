@@ -28,6 +28,7 @@ BASLIK = "Asistan"
 BIP_ADET, BIP_ARA_SN = 40, 1.0  # yedek alarm sesi yaklaşık bir dakika sürer
 ILETI_ARA_SN = 5  # açılamayan yedek ileti bu arayla yeniden denenir
 BEKLEME = 0x4000  # ASYNCWINDOWPOS: donmuş pencerenin yanıtı beklenmez
+KAPANMA_SN = 5  # önceki çalışmadan kalan pencerenin kapanması en çok bu kadar beklenir
 WEBVIEW2 = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 # Görünmezken de sayfa tam hızda çalışsın ve ses, düğmeye basılmadan çalabilsin
 BAYRAKLAR = ("--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows")
@@ -87,7 +88,8 @@ def _iletiyi_kapat(no: int) -> None:
 
 class PencereYok:
     h: int | None = None
-    tarayicida = acilamadi = False
+    tarayicida = False  # WebView2 yok: sayfa varsayılan tarayıcıda, sıradan bir sekmede
+    acilamadi = False
 
     def goster(self, kendiliginden: bool = False) -> None: ...
 
@@ -104,8 +106,10 @@ class PencereYok:
 class Pencere(PencereYok):
     """Pencere ayrı bir süreçte ve donmuş olabilir: `kilit` tutulurken yanıtını bekleyen bir Windows çağrısı yapılmaz."""
 
-    def __init__(self, adres: str, profil: Path, ek: tuple[str, ...] = ()) -> None:
-        self.adres, self.profil, self.ek = adres, profil, ek
+    def __init__(self, adres: str, profil: Path, ek: tuple[str, ...] = (), giris: Callable[[], str] = lambda: "") -> None:
+        self.adres, self.profil, self.ek, self.giris = adres, profil, ek, giris  # giris: sayfayı bir kez açan anahtar
+        self.bagli: Callable[[], bool] = lambda: False  # açık bir sayfa var mı
+        self.kapanmayan: set[int] = set()
         self.surec: subprocess.Popen | None = None
         self.gorunsun = self.kendiliginden = False
         self.gorundu = False  # şu anki pencere en son kullanıcının önünde miydi
@@ -121,7 +125,7 @@ class Pencere(PencereYok):
         def gor(h, _):
             ad = ctypes.create_unicode_buffer(64)
             u.GetWindowTextW(h, ad, 64)
-            if ad.value == BASLIK and str(self.profil) in _komut_satiri(self._surec(h)):
+            if ad.value == BASLIK and h not in self.kapanmayan and str(self.profil) in _komut_satiri(self._surec(h)):
                 bulunan.append(h)
             return True
 
@@ -152,7 +156,9 @@ class Pencere(PencereYok):
                 self.gorunsun = self.kendiliginden = self.gorundu = False
             self.h = None
         try:
-            h = self._bul() or self._ac()  # program yeniden başladıysa eski pencere duruyor olabilir
+            if self.surec is None:
+                self._eskiyi_kapat()
+            h = self._bul() or self._ac()  # geç açılan kendi penceremiz olabilir
         except OSError as hata:
             log.warning("Pencere başlatılamadı: %s", hata)
             h = None
@@ -178,17 +184,32 @@ class Pencere(PencereYok):
             return self.surec is not None and self.surec.wait(5) != 0
         return False
 
+    def _eskiyi_kapat(self) -> None:
+        """Önceki çalışmadan kalan pencere bu açılışın anahtarını bilmez. Donmuş da kapanmıyorsa yok sayılır."""
+        while h := self._bul():
+            log.info("Önceki çalışmadan kalan pencere kapatılıyor")
+            self.u.PostMessageW(h, 0x10, 0, 0)  # WM_CLOSE
+            son = time.monotonic() + KAPANMA_SN
+            while self.u.IsWindow(h) and time.monotonic() < son:
+                time.sleep(0.02)
+            if self.u.IsWindow(h):
+                self.kapanmayan.add(h)
+
+    def _sekme_ac(self) -> None:
+        webbrowser.open(f"{self.adres}?anahtar={self.giris()}")
+
     def _ac(self) -> int | None:
         if not webview2_var():
             log.warning("WebView2 yok: pencere varsayılan tarayıcıda açılıyor")
             self.tarayicida = True
-            webbrowser.open(self.adres)
+            self._sekme_ac()
             return None
         if getattr(sys, "frozen", False):  # kurulum dosyasıyla kurulan sürüm
             program = [str(Path(sys.executable).with_name("AsistanPencere.exe"))]
         else:
             program = [sys.executable, str(Path(__file__).with_name("webpencere.py"))]
-        ortam = {**os.environ, "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": " ".join((*BAYRAKLAR, *self.ek))}
+        # Anahtar komut satırında görünmesin diye ortam değişkeniyle geçer
+        ortam = {**os.environ, "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": " ".join((*BAYRAKLAR, *self.ek)), "ASISTAN_PENCERE_ANAHTARI": self.giris()}
         self.surec = subprocess.Popen([*program, self.adres, str(self.profil)], env=ortam)
         son = time.monotonic() + 30
         while time.monotonic() < son:
@@ -216,6 +237,10 @@ class Pencere(PencereYok):
 
     def goster(self, kendiliginden: bool = False) -> None:
         """`kendiliginden`: alarm için, klavyeyi ele geçirmeden. İşi bitince `birak` yeniden gizler."""
+        if self.tarayicida:  # sekme öne getirilemez ve kapatılmış olabilir: yenisi açılır. Alarmı açık olan sayfa zaten çalar
+            if not (kendiliginden and self.bagli()):
+                self._sekme_ac()
+            return
         with self.kilit:
             self.kendiliginden = kendiliginden and (self.kendiliginden or not self.gorunsun)
             self.gorunsun, h = True, self.h

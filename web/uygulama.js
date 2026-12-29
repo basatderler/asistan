@@ -29,6 +29,13 @@ let sagir = false; // hatırlatma okunurken mikrofon sessizlik gönderir
 
 const olcum = { sureler: [], yanki: 0 };
 
+/** Sunucu bu sayfayı artık tanımıyorsa sayfa sessizce durmasın: yenilenince nedenini yazan sayfa gelir. */
+const fetch = async (...istek) => {
+  const r = await window.fetch(...istek);
+  if (r.status === 403) location.reload();
+  return r;
+};
+
 function durum(ad) {
   document.body.dataset.durum = ad;
   komut({ tur: 'durum', ad }); // WinRust'ın dinamik adası da göstersin
@@ -669,7 +676,10 @@ else if (d.uyandirma_var) uyandirmaUygula(d.ayar.uyandirma === 'acik');
 const olaylar = new EventSource('/olaylar');
 // Program durduysa görünmeyen bir pencere arkada kalmasın
 let kopuk = 0;
-olaylar.onerror = () => (kopuk ||= Date.now());
+olaylar.onerror = () => {
+  kopuk ||= Date.now();
+  if (olaylar.readyState === EventSource.CLOSED) fetch('/durum'); // bağlantı kopmadı, sunucu reddetti
+};
 olaylar.onopen = () => (kopuk = 0);
 setInterval(() => kopuk && Date.now() - kopuk > 20_000 && close(), 2000);
 olaylar.onmessage = (m) => {
