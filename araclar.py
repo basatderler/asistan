@@ -18,7 +18,7 @@ from dosyalar import Dosyalar
 from ekran import KAPALI, EkranYok
 from google.genai import types
 from hafiza import Hafiza
-from hatirlatici import GUNLER, Hatirlaticilar
+from hatirlatici import GUNLER, TEKRARLAR, Hatirlaticilar
 from onay import Onay, kapat_dendi_mi, kapatma_yaniti_mi
 from pencere import PencereYok
 
@@ -158,12 +158,15 @@ TANIMLAR = types.Tool(function_declarations=[
     _tanim("bilgisayar_sesi", "Bilgisayarın hoparlör düzeyi. 'Sesi kıs', 'sesi aç', 'sesi yüzde 30 yap' gibi isteklerde çağır.",
            {"islem": {"type": "string", "enum": ["ayarla", "artir", "azalt", "sustur", "sesi_ac", "oku"], "description": "sesi_ac: susturmayı kaldırır"},
             "yuzde": {"type": "number", "description": "ayarla: yeni düzey. artir/azalt: ne kadar değişeceği, söylenmediyse boş bırak"}}, ("islem",)),
-    _tanim("hatirlatici_kur", "Tek seferlik hatırlatıcı veya alarm kurar. Tekrarlayan kuramaz. Saatin sabah mı akşam mı olduğu belirsizse önce sor.",
+    _tanim("hatirlatici_kur", "Tek seferlik veya tekrarlayan hatırlatıcı ya da alarm kurar. Saatin sabah mı akşam mı olduğu belirsizse önce sor.",
            {"metin": {"type": "string", "description": "Neyin hatırlatılacağı, kısa: Çayın altını kapat"}, "alarm": {"type": "boolean", "description": "Uyandırma veya alarm isteniyorsa true"},
-            "dakika_sonra": {"type": "number", "description": "'10 dakika sonra' gibi isteklerde"}, "saat": {"type": "string", "description": "24 saat biçiminde SS:DD, ör. 07:00"},
-            "gun": {"type": "string", "description": "bugün, yarın, gün adı (Cuma) veya YYYY-AA-GG. Söylenmediyse boş bırak"}}, ("metin",)),
+            "dakika_sonra": {"type": "number", "description": "'10 dakika sonra' gibi isteklerde. tekrar ile kullanılmaz"}, "saat": {"type": "string", "description": "24 saat biçiminde SS:DD, ör. 07:00"},
+            "gun": {"type": "string", "description": "bugün, yarın, gün adı (Cuma) veya YYYY-AA-GG. Söylenmediyse boş bırak"},
+            "tekrar": {"type": "string", "enum": [*TEKRARLAR], "description": "Yalnızca yinelenmesi istenince, saat ile. 'Her sabah 7'de uyandır': her_gun. 'Hafta içi': hafta_ici. 'Her Salı': her_hafta, gun=Salı. 'Her ayın 15'inde': her_ay, gun=ayın 15'i olan bir tarih (31'i için 31 çeken bir ay)"}}, ("metin",)),
     _tanim("hatirlatici_listele", "Kurulu hatırlatıcı ve alarmları verir.", {}),
-    _tanim("hatirlatici_sil", "Bir hatırlatıcıyı siler veya çalan alarmı susturur.", {"no": {"type": "integer", "description": "hatirlatici_listele'den gelen no. Çalanı susturmak için boş bırak"}}),
+    _tanim("hatirlatici_sil", "Çalan alarmı susturur veya bir hatırlatıcıyı siler. Çalan tekrarlıyorsa yalnızca bu seferlik susar, sonraki zamanında yine çalar. Tekrarlayanın tek bir gününü atlayamazsın, istenirse söyle.",
+           {"no": {"type": "integer", "description": "hatirlatici_listele'den gelen no. Çalanı susturmak için ('sustur', 'kapat', 'tamam') boş bırak"},
+            "tamamen": {"type": "boolean", "description": "Yalnızca tekrarlayanın bir daha hiç çalmaması istenirse true: 'bunu bir daha çalma', 'her sabahki alarmı kaldır'"}}),
     _tanim("aklinda_tut", "Kullanıcı hakkında kalıcı bir bilgiyi hafızana yazar. 'Aklında tut', 'unutma' denince veya kullanıcı kendisi hakkında kalıcı bir şey söyleyince (adı, yakınları, evcil hayvanı, alışkanlığı, tercihi) çağır. Hatırlatıcı değildir.",
            {"bilgi": {"type": "string", "description": "Tek cümle, üçüncü kişiyle: Köpeğinin adı Fındık"}, "yerine": {"type": "integer", "description": "Bildiklerinden biri değiştiyse onun numarası"}}, ("bilgi",)),
     _tanim("tercih_ogren", "Kullanıcının bir işi NASIL istediğini kalıcı kural olarak yazar; bundan sonra hep uyarsın. Yaptığını veya konuşma biçimini düzeltince ('öyle değil, önce şunu yap', 'bunu sormadan yap', 'daha kısa söyle') ve 'hep', 'bundan sonra', 'bir daha yapma' denince çağır. Yalnız o anki işe özel istekte (bu seferki renk, boy, yer, yeniden deneme) çağırma. Kullanıcı hakkındaki bilgi için aklinda_tut kullan.",
@@ -196,7 +199,7 @@ TANIMLAR = types.Tool(function_declarations=[
 YAPARKEN = {
     "hava_durumu": "Hava durumuna bakıyorum", "internette_ara": "İnternette arıyorum", "doviz_kuru": "Kura bakıyorum", "saat": "Saate bakıyorum",
     "uygulama_ac": "Uygulamayı açıyorum", "pencere_kapat": "Pencereyi kapatıyorum", "site_ac": "Siteyi açıyorum", "bilgisayar_sesi": "Sesi ayarlıyorum", "hatirlatici_kur": "Hatırlatıcıyı kuruyorum",
-    "hatirlatici_listele": "Hatırlatıcılara bakıyorum", "hatirlatici_sil": "Hatırlatıcıyı siliyorum", "asistan_ayari": "Ayarımı değiştiriyorum",
+    "hatirlatici_listele": "Hatırlatıcılara bakıyorum", "hatirlatici_sil": "Hatırlatıcıyı kapatıyorum", "asistan_ayari": "Ayarımı değiştiriyorum",
     "aklinda_tut": "Aklıma yazıyorum", "tercih_ogren": "Böyle istediğinizi not ediyorum", "unut": "Hafızama bakıyorum", "dosya_bul": "Dosyalara bakıyorum", "dosya_ac": "Dosyayı açıyorum", "dosya_sil": "Onayınızı bekliyorum",
     "onay_ver": "Onayı kontrol ediyorum", "onay_iptal": "Vazgeçiyorum", "mesaj_hazirla": "Mesajı hazırlıyorum",
     "asistan_penceresi": "Penceremi ayarlıyorum", "ekran_ac": "Ekranınıza bakıyorum", "yaz": "Yazıyorum", "kaydir": "Kaydırıyorum", "surukle": "Sürüklüyorum", "bekle": "Açılmasını bekliyorum",
@@ -306,11 +309,13 @@ async def calistir(ad: str, g: dict, o: Ortam) -> dict:
                 case "bilgisayar_sesi":
                     return bilgisayar.ses_duzeyi(metin("islem"), _sayi(g.get("yuzde")))
                 case "hatirlatici_kur":
-                    return o.hatirlaticilar.kur(metin("metin"), g.get("alarm") is True, saat=metin("saat"), gun=metin("gun"), dakika_sonra=_sayi(g.get("dakika_sonra")))
+                    return o.hatirlaticilar.kur(metin("metin"), g.get("alarm") is True, metin("tekrar"), saat=metin("saat"), gun=metin("gun"), dakika_sonra=_sayi(g.get("dakika_sonra")))
                 case "hatirlatici_listele":
                     return {"kurulu": o.hatirlaticilar.goster()}
                 case "hatirlatici_sil":
-                    return o.hatirlaticilar.sil(_no(g.get("no")))
+                    if g.get("no") is not None and _no(g["no"]) is None:
+                        return {"hata": "Hatırlatıcı numarası geçersiz. Numarayı hatirlatici_listele'den al."}
+                    return o.hatirlaticilar.sil(_no(g.get("no")), g.get("tamamen") is True)
                 case "asistan_ayari":
                     return await o.ayar_degistir({k: v for k, v in g.items() if k not in ("ekran", "ogrenme")})  # o izinleri yalnızca kullanıcı verir
                 case "asistan_penceresi":

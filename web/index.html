@@ -53,14 +53,15 @@ dialog form{display:grid;gap:10px}
 .not{color:var(--soluk);font-size:13px;margin:0}
 #calan{color:var(--yazi);font-size:20px;font-weight:600;margin:0 0 18px;white-space:pre-wrap;overflow-wrap:anywhere}
 #hafizalar{margin:0 0 16px;max-height:45vh;overflow-y:auto}
-#telefonlar{max-height:50vh;overflow-y:auto}
-#hafizalar ul,#telefonlar{list-style:none;margin:0 0 16px;padding:0}
-#hafizalar li button,#telefonlar li button{flex:none;white-space:nowrap}
+#telefonlar,#kurulular{max-height:50vh;overflow-y:auto}
+#hafizalar ul,#telefonlar,#kurulular{list-style:none;margin:0 0 16px;padding:0}
+#hafizalar li button,#telefonlar li button,#kurulular li button{flex:none;white-space:nowrap}
 #hafizalar li span{flex:1}
 #oneriler li{flex-wrap:wrap;justify-content:flex-start}
 #oneriler li span{flex:1 0 100%}
 #ogrenmenot{margin:4px 0 16px}
-#hafizalar li,#telefonlar li{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid var(--cizgi);color:var(--yazi);overflow-wrap:anywhere}
+#kurulular small{display:block;color:var(--soluk)}
+#hafizalar li,#telefonlar li,#kurulular li{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid var(--cizgi);color:var(--yazi);overflow-wrap:anywhere}
 #onayozet{color:var(--yazi);font-size:17px;margin:0 0 18px;overflow-wrap:anywhere}
 #sinav{border:1px solid var(--cizgi);border-radius:10px;padding:12px;display:grid;gap:8px}
 #sinav[hidden]{display:none}
@@ -111,7 +112,7 @@ footer #cumle{font-size:15px;line-height:1.35}
     <label>Ses<select id="ses"></select></label>
     <label>Tempo<select id="tempo"></select></label>
   </div>
-  <div class="satir"><button class="ikincil" id="hafizaac">Hakkımda bildiklerin</button><button class="ikincil" id="telefonac">Telefon bağla</button><button class="ikincil" id="sinavac">20 cümlelik testi başlat</button><button class="ikincil" id="anahtarac">Anahtarı değiştir</button><button class="ikincil" id="tamamenkapat">Tamamen kapat</button></div>
+  <div class="satir"><button class="ikincil" id="hafizaac">Hakkımda bildiklerin</button><button class="ikincil" id="kuruluac">Hatırlatıcılar</button><button class="ikincil" id="telefonac">Telefon bağla</button><button class="ikincil" id="sinavac">20 cümlelik testi başlat</button><button class="ikincil" id="anahtarac">Anahtarı değiştir</button><button class="ikincil" id="tamamenkapat">Tamamen kapat</button></div>
   <p class="not">Bu pencereyi kapatsanız da Asistan ekranın üstündeki adada çalışır.</p>
 </footer>
 <dialog id="anahtarkutu">
@@ -145,6 +146,12 @@ footer #cumle{font-size:15px;line-height:1.35}
   <div class="satir"><label class="secenek"><input type="checkbox" role="switch" id="ogrenme" aria-describedby="ogrenmenot">Alışkanlıklarımı bulup önersin</label></div>
   <p class="not" id="ogrenmenot">Konuşma bitince, yazıya dökülen son konuşmalarınız bir kez de bunun için Gemini’ye gider. Siz onaylamadan hiçbir öneriye uymaz.</p>
   <button class="ana" id="hafizakapat">Kapat</button>
+</dialog>
+<dialog id="kurulukutu" aria-labelledby="kurulubaslik">
+  <h2 id="kurulubaslik">Hatırlatıcılar</h2>
+  <p id="kurulubos">Kurulu hatırlatıcı yok. “Her sabah 7’de uyandır” veya “10 dakika sonra çayı hatırlat” gibi bir şey söyleyin.</p>
+  <ul id="kurulular"></ul>
+  <button class="ana" id="kurulukapat">Kapat</button>
 </dialog>
 <dialog id="telefonkutu" aria-labelledby="telefonbaslik">
   <h2 id="telefonbaslik">Telefondan kullanma</h2>

@@ -384,10 +384,31 @@ $('uyantest').onclick = () => {
 let calan = [];
 let zil = 0;
 
+const zamani = (h) => h.zaman + (h.tekrar ? ` (${h.tekrar})` : '');
+
+function kuruluGoster(liste) {
+  $('kuruluac').textContent = `Hatırlatıcılar${liste.length ? ` (${liste.length})` : ''}`;
+  $('kurulubos').hidden = liste.length > 0;
+  $('kurulular').replaceChildren(
+    ...liste.map((h) => {
+      const [li, yazi, sil] = ['li', 'span', 'button'].map((ad) => document.createElement(ad));
+      yazi.textContent = h.metin;
+      yazi.append(Object.assign(document.createElement('small'), { textContent: zamani(h) }));
+      Object.assign(sil, { className: 'ikincil', textContent: 'Sil', onclick: () => fetch('/hatirlatici', { method: 'POST', body: JSON.stringify({ no: h.no, islem: 'sil' }) }) });
+      sil.setAttribute('aria-label', `Sil: ${h.metin}, ${zamani(h)}`);
+      li.append(yazi, sil);
+      return li;
+    }),
+  );
+}
+$('kuruluac').onclick = () => $('kurulukutu').showModal();
+$('kurulukapat').onclick = () => $('kurulukutu').close();
+
 function hatirlaticilar(liste) {
   const bekleyen = liste.filter((h) => !h.caliyor);
-  $('siradaki').textContent = bekleyen.length ? `Sıradaki ${bekleyen[0].alarm ? 'alarm' : 'hatırlatıcı'}: ${bekleyen[0].zaman}, ${bekleyen[0].metin}${bekleyen.length > 1 ? ` (${bekleyen.length - 1} tane daha)` : ''}` : '';
-  const yeni = liste.filter((h) => h.caliyor && !calan.some((c) => c.no === h.no));
+  $('siradaki').textContent = bekleyen.length ? `Sıradaki ${bekleyen[0].alarm ? 'alarm' : 'hatırlatıcı'}: ${zamani(bekleyen[0])}, ${bekleyen[0].metin}${bekleyen.length > 1 ? ` (${bekleyen.length - 1} tane daha)` : ''}` : '';
+  kuruluGoster(bekleyen);
+  const yeni = liste.filter((h) => h.caliyor && !calan.some((c) => c.no === h.no && c.an === h.an)); // kapatılmayan tekrarlayan, sonraki zamanında yeniden çalar
   calan = liste.filter((h) => h.caliyor);
   if (!calan.length) {
     clearInterval(zil);
