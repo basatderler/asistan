@@ -92,5 +92,5 @@ class Hafiza(kayit.Liste):
             for y in (*kayit.yedekler(self.yol), *((kayit.gecici(self.gunluk), self.gunluk) if self.gunluk else ())):
                 kayit.dene(lambda y=y: y.unlink(missing_ok=True))
         except OSError:
-            return {"unutuldu": f"{adet} bilginin hepsi, ama eski konuşmaların günlüğü şu an silinemedi", "not": "Kullanıcıya bunu söyle, biraz sonra yeniden istesin."}
-        return {"unutuldu": f"{adet} bilginin hepsi ve eski konuşmalar"}
+            return {"hepsi": True, "unutuldu": f"{adet} bilginin hepsi, ama eski konuşmaların günlüğü şu an silinemedi", "not": "Kullanıcıya bunu söyle, biraz sonra yeniden istesin."}
+        return {"hepsi": True, "unutuldu": f"{adet} bilginin hepsi ve eski konuşmalar"}

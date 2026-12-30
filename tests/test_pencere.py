@@ -267,6 +267,20 @@ async def test_onay_dugmesi_ve_hafiza(ac, sayfa, ayri_dizin, tmp_path):
     assert "iptal" in g.dugmeler[0][1][0][1] and "silindi" in g.dugmeler[1][1][0][1]
 
 
+async def test_pencere_onayin_gercek_sonucunu_yazar(ac, sayfa, ayri_dizin):
+    ayri_dizin[sunucu.KASA] = IYI
+    await sayfa.goto(await ac(SahteGemini()))
+    for sonuc, yazi in (
+        ({"yapilmadi": "Ekran bu arada değişti."}, "Ekran bu arada değişti."), ({"hata": "Dosya açık."}, "Dosya açık."), ({"kapandi": ["Hesap"], "kapanmadi": ["fatura.txt"], "yonetici_penceresi": ["Kayıt Defteri"]}, "Kapanmadı: fatura.txt, Kayıt Defteri."),
+        ({"acildi": "belirsiz", "ad": "eski.doc"}, "Açılıp açılmadığı görülemedi."), ({"tiklandi": "Gönder"}, "Yapıldı."),
+    ):  # fmt: skip
+        ac.son["onay"].iste("Denenecek", "Evet", lambda sonuc=sonuc: sonuc, 0)
+        await expect(sayfa.locator("#onay")).to_be_visible()
+        assert "Yapıldı." not in await sayfa.locator("#konusma").inner_text()
+        await sayfa.click("#onayla")
+        await expect(sayfa.locator("#konusma")).to_contain_text(yazi)
+
+
 async def test_soruya_yanit_gelmeden_uyumaz(ac, sayfa, ayri_dizin, monkeypatch):
     """Uyku süresi kullanıcı konuşurken dolabilir: sorduğu soru yanıtsız kalmamalı."""
     ayri_dizin[sunucu.KASA] = IYI
@@ -460,3 +474,21 @@ async def test_gercek_pencere_gizli_calisir_ve_geri_gelir(ac, monkeypatch, tmp_p
     finally:
         p.kapat()
         await bekle(lambda: not u.IsWindow(p.h))
+
+
+async def test_yeni_sekme_konusmayi_kesmez_bitince_dinler(ac, sayfa, ayri_dizin):
+    ayri_dizin[sunucu.KASA] = IYI
+    sunucu.ayar_yaz({"uyandirma": "acik"})
+    adres = await ac(SahteGemini(), uyandirici=lambda: type("K", (), {"dinle": lambda self, p: None})())
+    await sayfa.goto(adres)
+    await expect(sayfa.locator("#durum")).to_have_text("“Asistan” demenizi bekliyorum")
+    await sayfa.click("#dugme")
+    await expect(sayfa.locator("#durum")).to_have_text("Dinliyorum")
+    ikinci = await (await sayfa.context.browser.new_context()).new_page()
+    await ikinci.goto(f"{adres}/?anahtar={ac.son['durum']['giris']}")
+    await expect(ikinci.locator("#durum")).to_have_text("Mikrofon kapalı")
+    await asyncio.sleep(1)
+    await expect(sayfa.locator("#durum")).to_have_text("Dinliyorum")
+    await sayfa.click("#dugme")  # konuşma bitti
+    await expect(ikinci.locator("#durum")).to_have_text("“Asistan” demenizi bekliyorum", timeout=9000)
+    await expect(sayfa.locator("#durum")).to_have_text("Mikrofon kapalı")

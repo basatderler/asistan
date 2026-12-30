@@ -14,12 +14,12 @@ from xml.etree import ElementTree
 import aiohttp
 import bilgisayar
 from ddgs import DDGS
-from dosyalar import Dosyalar
+from dosyalar import YARIDA, Dosyalar
 from ekran import KAPALI, EkranYok
 from google.genai import types
-from hafiza import Hafiza
+from hafiza import Hafiza, gizli_mi
 from hatirlatici import GUNLER, TEKRARLAR, Hatirlaticilar
-from onay import Onay, kapat_dendi_mi, kapatma_yaniti_mi
+from onay import Onay, bitince, kapat_dendi_mi, kapatma_yaniti_mi
 from pencere import PencereYok
 
 log = logging.getLogger("asistan")
@@ -176,7 +176,7 @@ TANIMLAR = types.Tool(function_declarations=[
            {"kural": {"type": "string", "description": "Tek cümle, sana emir; hangi durumda geçerli olduğu ve ne yapılacağı: Paint'te renk değiştirmeden önce çizilen şeklin seçimini kaldır"}, "yerine": {"type": "integer", "description": "Var olan bir tercih değiştiyse veya önerdiğin alışkanlık onaylandıysa onun numarası"}}, ("kural",)),
     _tanim("unut", "Hafızandaki bir bilgiyi, tercihi, öneriyi veya hepsini siler.", {"no": {"type": "integer", "description": "Bildiklerin, tercihler veya öneri listesindeki numara"}, "hepsi": {"type": "boolean", "description": "Yalnızca her şeyi unutman istenirse true"}}),
     _tanim("dosya_bul", "Masaüstü, Belgeler, İndirilenler, Resimler, Videolar ve Müzik klasörlerinde dosya arar; en yenisi başta. Yalnızca 'hangi dosya', 'nerede' gibi sorularda çağır.", _DOSYA),
-    _tanim("dosya_ac", "Bir dosyayı adıyla bulup açar. Son dosya istenirse ad'ı boş bırak.", {**_DOSYA, "no": _DOSYA_NO}),
+    _tanim("dosya_ac", "Bir dosyayı adıyla bulup açar; eski Office dosyalarında (doc, xls, ppt, rtf) önce onay ister. Son dosya istenirse ad'ı boş bırak.", {**_DOSYA, "no": _DOSYA_NO}),
     _tanim("dosya_sil", "Bir dosyayı adıyla bulur ve silmek için onay başlatır; kendisi silmez. Silme istenince kendin sormadan HEMEN bunu çağır, soruyu bunun sonucundan sonra sor.", {**_DOSYA, "no": _DOSYA_NO}),
     _tanim("onay_ver", "Bekleyen işlemi yapar. Yalnızca sen sorduktan sonra kullanıcı 'evet' veya 'onaylıyorum' derse çağır.", {}),
     _tanim("onay_iptal", "Bekleyen işlemden vazgeçer. Kullanıcı hayır, vazgeç, dur derse çağır.", {}),
@@ -197,7 +197,7 @@ TANIMLAR = types.Tool(function_declarations=[
             "sag_px": {"type": "integer", "description": "x2 yerine: kaç piksel sağa, sola ise eksi. Kare ve dairede asagi_px ile aynı sayı"}, "asagi_px": {"type": "integer", "description": "y2 yerine: kaç piksel aşağı, yukarı ise eksi"},
             "hedef": {"type": "string", "description": "Neyin nereye sürüklendiği veya ne çizildiği"}}, ("x", "y", "hedef")),
     _tanim("bekle", "Sayfa veya uygulama hâlâ yükleniyorsa bekler, sonra yeni görüntü gelir.", {"saniye": {"type": "number", "description": "En çok 5"}}),
-    _tanim("ekran_kapat", "Ekranı görmeyi bırakır. Ekrandaki iş bitince veya kullanıcı bırakmanı isteyince çağır.", {}),
+    _tanim("ekran_kapat", "Ekranı görmeyi bırakır; bekleyen ekran onayı da düşer. Ekrandaki iş bitince veya kullanıcı bırakmanı isteyince çağır.", {}),
 ])  # fmt: skip
 YAPARKEN = {
     "hava_durumu": "Hava durumuna bakıyorum", "internette_ara": "İnternette arıyorum", "doviz_kuru": "Kura bakıyorum", "saat": "Saate bakıyorum",
@@ -214,6 +214,9 @@ def yaparken(ad: str, g: dict) -> str:
     if ad == "tikla" and (hedef := str(g.get("hedef") or "").strip()[:40]):
         return f"“{hedef}” öğesine tıklıyorum"
     return f"{str(g.get('tuslar'))[:20]} tuşuna basıyorum" if ad == "tus" else YAPARKEN.get(ad, "Bakıyorum")
+
+
+async def _dis_yok() -> None: ...
 
 
 @dataclass
@@ -233,6 +236,9 @@ class Ortam:
     ekran_izni: bool = False  # kullanıcı penceredeki ayardan verir
     onceki_soz: str = ""  # bu turdan önce söylediği son söz
     soru: str = ""  # asistanın, kullanıcının bu sözünden hemen önce söylediği
+    # Kullanıcının son sözünden beri modele arama sonucu veya ekran görüntüsü geldiyse aramada çıkan adresler, gelmediyse None
+    dis: Callable[[], Awaitable[list[str] | None]] = _dis_yok
+    gosterilen: tuple | None = None  # telefonda işaretlenen yer
 
 
 def _no(deger: object) -> int | None:
@@ -253,11 +259,31 @@ def uyku_uyarisi(h: Hatirlaticilar, no: int) -> dict:
     return {"uyari": f"Bu bilgisayar {max(1, round(sn / 60))} dakika kullanılmayınca uykuya geçiyor. Uykudayken çalmaz, uyanınca çalar: bunu bu konuşmada bir kez, kısaca söyle."}
 
 
+_SEHIR = re.compile(r"[^\W\d_]+((, ?(?=[A-ZÇĞİÖŞÜ])|[ '’-])[^\W\d_]+){0,3}")  # "Kadıköy, İstanbul" da olur
+
+
+def sehir_adi(metin: str) -> str:
+    """Şehir yönergeye girer: yalnızca bir ad olabilir. Uygun değilse boş."""
+    metin = metin.strip()
+    return metin if len(metin) <= 40 and _SEHIR.fullmatch(metin) else ""
+
+
+async def _hafizaya(metin: str, yerine: int | None, tur: str, o: Ortam) -> dict:
+    """Dışarıdan gelen bir metin kendini kalıcı yaptıramasın: kullanıcı ondan sonra konuşmadıysa onay istenir."""
+    metin = " ".join(metin.split())
+    ekle = lambda: o.hafiza.ekle(metin, yerine, tur)  # noqa: E731
+    if not metin or gizli_mi(metin) or await o.dis() is None:
+        return ekle()
+    eski = next((h["bilgi"] for h in o.hafiza.liste if h["no"] == yerine), "")
+    return o.onay.iste(f"Hafızama {f'“{eski}” yerine ' if eski else ''}şu yazılacak: “{metin}”", "Evet, kaydet", ekle, o.tur)
+
+
 async def ekranda(ad: str, g: dict, o: Ortam) -> dict:
     e, metin = o.ekran, lambda k, sinir=80: str(g.get(k) or "").strip()[:sinir]
     if ad == "ekran_kapat":
         ozet = {"yapilan": e.yapilan[-12:], "olmayan": e.olmayan[-6:], "not": "Gerçekten olanlar yalnızca yapilan listesinde. İstenen iş orada yoksa bitmedi: ekran_ac ile sürdür ya da olmadığını söyle, “yaptım” deme."} if e.yapilan or e.olmayan else {}
         e.kapat()
+        o.onay.dusur(yalniz_ekran=True)
         return {"ekran": "kapandı", **ozet}
     if not o.ekran_izni:
         e.kapat()
@@ -266,10 +292,13 @@ async def ekranda(ad: str, g: dict, o: Ortam) -> dict:
         return await asyncio.wrap_future(e.havuz.submit(e.ac)) if e.havuz else e.ac()
     if not e.acik:
         return {"hata": e.durdu or KAPALI}
+    o.onay.suresi_doldu_mu()
+    if o.onay.goster():  # bekle de olmaz: her yeni görüntü bir tur açar, kullanıcının "evet"i eskir
+        return {"hata": "Onay bekliyor; önce kullanıcının yanıtını al ya da onay_iptal çağır. Bu işlem yapılmadı."}
     x, y, x2, y2 = (_sayi(g.get(k)) for k in ("x", "y", "x2", "y2"))
     match ad:
         case "tikla" if None not in (x, y):
-            is_ = (e.tikla, x, y, metin("hedef"), metin("tur") if g.get("tur") in ("cift", "sag") else "sol")
+            is_ = (e.tikla, x, y, metin("hedef"), metin("tur") if g.get("tur") in ("cift", "sag") else "sol", o.gosterilen)
         case "yaz" if str(g.get("metin") or ""):
             is_ = (e.yaz, str(g["metin"])[:2000], x, y, g.get("yerine") is True)
         case "tus":
@@ -282,17 +311,24 @@ async def ekranda(ad: str, g: dict, o: Ortam) -> dict:
             is_ = (e.bekle, _sayi(g.get("saniye")) or 1.0)
         case _:
             return {"hata": "Koordinat veya bilgi eksik."}
-    h = await asyncio.wrap_future(e.havuz.submit(*is_))
-    if "yap" not in h and ad != "bekle":
+
+    def kaydet(h: dict) -> dict:
+        """Olanı ekran_kapat özetine yazar."""
         olmadi = h.get("hata") or h.get("yapilmadi")
         (e.olmayan if olmadi else e.yapilan).append(f"{ad}: {str(h.get('tiklandi') or metin('hedef') or metin('tuslar') or metin('metin', 40) or metin('yon'))[:60]}{f' ({olmadi[:80]})' if olmadi else ''}")
-    return o.onay.iste(h["ozet"], h["dugme"], h["yap"], o.tur) if "yap" in h else h
+        return h
+
+    h = await asyncio.wrap_future(e.havuz.submit(*is_))
+    if "yap" not in h:
+        return h if ad == "bekle" else kaydet(h)
+    s = o.onay.iste(h["ozet"], h["dugme"], lambda: asyncio.to_thread(lambda: kaydet(h["yap"]())), o.tur, ekran=True)
+    return {**s, "not": f"{s['not']} {h['not']}"} if "not" in h else s
 
 
 async def calistir(ad: str, g: dict, o: Ortam) -> dict:
     metin = lambda k, sinir=200: str(g.get(k) or "").strip()[:sinir]  # noqa: E731
     try:
-        async with asyncio.timeout(20 if ad in EKRAN else 12):
+        async with asyncio.timeout(20 if ad in (*EKRAN, "onay_ver") else 12):
             match ad:
                 case "ekran_ac" | "tikla" | "yaz" | "tus" | "kaydir" | "surukle" | "bekle" | "ekran_kapat":
                     return await ekranda(ad, g, o)
@@ -316,9 +352,13 @@ async def calistir(ad: str, g: dict, o: Ortam) -> dict:
                         if not metin("ad"):  # "en öndeki", bütün pencerelerin değil sorulanların öndekidir
                             return {"hata": "Hangi pencere olduğu belli değil, hiçbiri kapatılmadı. Seçenekler geldiyse seçilenin no'suyla, gelmediyse adıyla hemen yeniden çağır; kullanıcıya yeniden sorma."}
                     h = await asyncio.to_thread(bilgisayar.pencere_kapat, metin("ad", 80), _no(g.get("no")), g.get("hepsi") is True, o.pencere.bizim)
-                    return o.onay.iste(h["ozet"], h["dugme"], h["yap"], o.tur) if "yap" in h else h
+                    return o.onay.iste(h["ozet"], h["dugme"], lambda: asyncio.to_thread(h["yap"]), o.tur) if "yap" in h else h
                 case "site_ac" if metin("adres"):
-                    return bilgisayar.site_ac(metin("adres", 500))
+                    adres = metin("adres", 500)
+                    # Dışarıdan gelen bir metin, adresin içinde siteye bilgi taşıtamasın
+                    if (ozet := bilgisayar.tasidigi_bilgi(adres, [])) and (bilinen := await o.dis()) is not None and bilgisayar.tasidigi_bilgi(adres, bilinen):
+                        return o.onay.iste(ozet, "Evet, aç", lambda: bilgisayar.site_ac(adres), o.tur)
+                    return bilgisayar.site_ac(adres)
                 case "bilgisayar_sesi":
                     return bilgisayar.ses_duzeyi(metin("islem"), _sayi(g.get("yuzde")))
                 case "hatirlatici_kur" | "hatirlatici_listele" | "hatirlatici_sil" if o.hatirlaticilar.eksik:
@@ -335,23 +375,32 @@ async def calistir(ad: str, g: dict, o: Ortam) -> dict:
                         return {"hata": "Hatırlatıcı numarası geçersiz. Numarayı hatirlatici_listele'den al."}
                     return o.hatirlaticilar.sil(_no(g.get("no")), g.get("tamamen") is True)
                 case "asistan_ayari":
-                    return await o.ayar_degistir({k: v for k, v in g.items() if k not in ("ekran", "ogrenme")})  # o izinleri yalnızca kullanıcı verir
+                    yeni = {k: v for k, v in g.items() if k not in ("ekran", "ogrenme")}  # o izinleri yalnızca kullanıcı verir
+                    if metin("sehir"):
+                        if not (sehir := sehir_adi(metin("sehir"))):
+                            return {"hata": "Şehir adında yalnızca harf, boşluk, virgül, tire ve kesme işareti olabilir, en çok dört sözcük. Hiçbir ayar değişmedi; yalnızca şehrin adıyla yeniden dene."}
+                        yeni["sehir"] = sehir
+                        if sehir != o.sehir and await o.dis() is not None:
+                            return o.onay.iste(f"Kayıtlı şehir “{sehir}” olarak değişecek{', istenen öteki ayarlarla birlikte' if len(yeni) > 1 else ''}.", "Evet, değiştir", lambda: o.ayar_degistir(yeni), o.tur)
+                    return await o.ayar_degistir(yeni)
                 case "asistan_penceresi":
                     ac = g.get("goster") is not False
                     await asyncio.to_thread(o.pencere.goster if ac else o.pencere.gizle)
                     return {"pencere": "gösterildi" if ac else "gizlendi"}
                 case "tercih_ogren":
-                    if o.ekran.acik and not await o.son_soz():  # ekrandaki bir yazı kendini kural yaptırmasın
-                        return {"hata": "Ekran açıkken tercihi yalnızca kullanıcı konuştuğu turda kaydedebilirsin. Kullanıcı söylediyse ekran işi bitince kaydet; ekranda yazıyorsa kaydetme."}
-                    return o.hafiza.ekle(metin("kural", 300), _no(g.get("yerine")), "kural")
+                    return await _hafizaya(metin("kural", 300), _no(g.get("yerine")), "kural", o)
                 case "aklinda_tut":
-                    return o.hafiza.ekle(metin("bilgi", 300), _no(g.get("yerine")))
+                    return await _hafizaya(metin("bilgi", 300), _no(g.get("yerine")), "bilgi", o)
                 case "unut" if g.get("hepsi") is True:
                     if not o.hafiza.liste and not (o.hafiza.gunluk and o.hafiza.gunluk.exists()):
                         return {"not": "Kayıtlı bir bilgi yok."}
                     return o.onay.iste(f"Hafızamdaki {len(o.hafiza.liste)} kaydın hepsi silinecek: hakkınızda bildiklerim ve işleri nasıl istediğiniz. Konuşma günlüğündeki eski konuşmalar da silinecek. Bu geri alınamaz.", "Evet, hepsini unut", o.hafiza.hepsini_sil, o.tur)
                 case "unut":
-                    return o.hafiza.sil(_no(g.get("no")))
+                    no = _no(g.get("no"))
+                    kayit = lambda: next((h["bilgi"] for h in o.hafiza.liste if h["no"] == no), "")  # noqa: E731
+                    if not (bilgi := kayit()) or await o.dis() is None:
+                        return o.hafiza.sil(no)
+                    return o.onay.iste(f"Hafızamdan şu silinecek: “{bilgi}”", "Evet, sil", lambda: o.hafiza.sil(no) if kayit() == bilgi else {"hata": "Bu kayıt bu arada değişti, silinmedi."}, o.tur)
                 case "dosya_bul":
                     return await asyncio.to_thread(o.dosyalar.bul, metin("ad", 100), metin("klasor"), metin("uzanti", 10))
                 case "dosya_ac" | "dosya_sil":
@@ -361,15 +410,20 @@ async def calistir(ad: str, g: dict, o: Ortam) -> dict:
                     no = await asyncio.to_thread(o.dosyalar.sec, _no(g.get("no")), metin("ad", 100), metin("klasor"), metin("uzanti", 10), not sil)
                     if isinstance(no, dict):
                         return no
+                    yarida = f" {YARIDA}" if o.dosyalar.yarida else ""
                     h = await asyncio.to_thread(o.dosyalar.silmeye_hazirla if sil else o.dosyalar.ac, no)
-                    return o.onay.iste(h["ozet"], "Evet, sil", h["yap"], o.tur) if "yap" in h else h
+                    if "yap" in h:
+                        return o.onay.iste(h["ozet"] + yarida, h["dugme"], h["yap"] if sil else lambda: asyncio.to_thread(h["yap"]), o.tur)
+                    return {**h, "not": f"{h.get('not', '')}{yarida}".strip()} if yarida else h
                 case "onay_ver":
-                    return o.onay.sozle(await o.son_soz(), o.tur)
+                    return await bitince(o.onay.sozle(await o.son_soz(), o.tur))
                 case "onay_iptal":
                     return o.onay.iptal()
                 case "mesaj_hazirla" if metin("metin", 1500):
                     return bilgisayar.mesaj_hazirla(metin("kanal"), metin("metin", 1500), metin("kime", 100), metin("konu"))
             return {"hata": "Böyle bir işlem yok veya bilgi eksik."}
     except Exception as e:
+        if isinstance(e, TimeoutError) and ad in (*EKRAN, "onay_ver"):
+            o.ekran.vazgec()  # "yapılamadı" denen iş arkada sürüp sonradan yapılmasın
         log.warning("Araç %s: %s: %s", ad, type(e).__name__, str(e)[:200])
         return {"hata": "Bu iş yapılamadı. Kullanıcıya bunu söyle, yapmış gibi konuşma ve tahmin yürütme."}

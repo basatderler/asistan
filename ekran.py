@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import re
 import threading
 import time
@@ -19,6 +20,7 @@ from dataclasses import dataclass
 from functools import reduce
 
 import bilgisayar
+import dosyalar
 from bilgisayar import program, sade
 from hafiza import numara_gizli_mi
 from hazirlik import Guc, Hazirlik
@@ -29,11 +31,17 @@ GENISLIK = 1280  # gönderilen görüntünün eni: ölçümde 1920'den kötü de
 EN_COK_ADIM = 40  # bir işte
 BOSTA_SN = 120  # bu kadar işlem olmazsa ekran kapanır
 EL_SN = 1.2  # kullanıcı fareyi veya klavyeyi bırakalı bu kadar olmadan işlem yapma
+ONAY_SN = 8  # onaylanan iş bu sürede bitmezse yapılmaz
 
 _KRITIK = re.compile(
-    r"\b(gonder|send|sil|delete|kaldir|remove|bosalt|empty|uninstall|sifirla|reset|ode|odeme yap|pay|satin al|buy|purchase|siparis ver|siparisi (ver|onayla|tamamla)|order|checkout|havale|transfer"
+    r"\b(gonder|send|sil|delete|kaldir|remove|bosalt|empty|uninstall|sifirla|reset|ode|odeme yap|pay|satin al|buy|purchase|siparis ver|siparisi (ver|onayla)|order|checkout|havale|transfer|submit|(hemen|simdi) al|yorum yap"
+    r"|(odeme|siparis|satin alma|alisveris|islem|basvuru|rezervasyon|kayd|kayit)\w* tamamla|^tamamla$"
     r"|paylas|share|yayinla|publish|post|tweetle|onayla|onayliyorum|confirm|kabul|accept|agree|imzala|abone ol|subscribe|kaydol|uye ol|sign up)\b"
 )
+_YANIT = re.compile(r"\b(yanitla|cevapla|reply)\b")  # yazılmış yanıtı gönderebilir, yalnızca yanıt kutusunu da açabilir
+_ODEME = re.compile(r"\b(ode|odeme yap|(odemeyi|siparisi) (yap|tamamla|onayla)|satin al|pay|buy|checkout|havale|transfer)\b")
+_ARAMA = re.compile(r"\b(ara|arama\w*|arayin|aradig\w*|ariyor\w*|search|bul|find)\b")
+_OUTLOOK = re.compile(r"\b(outlook|olk)\b")
 _ESIT = re.compile(r"\b(kare\w*|daire\w*|cember\w*|square|circle)\b")
 _COP = re.compile(r"\b(geri donusum|recycle bin|cop kutusu|trash)\b")
 _MESAJ = re.compile(r"\b(whatsapp|telegram|messenger|instagram|discord|slack|teams|signal)\b")
@@ -41,12 +49,14 @@ _MESAJ_KUTUSU = re.compile(r"\b(mesaj\w*|message|ileti\w*|yanit\w*|reply|yorum\w
 _KOMUT = re.compile(r"\b(cmd|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|msiexec|wsl)\b|\.(exe|bat|cmd|ps1|vbs|msi|lnk)\b", re.I)
 UCBIRIM = {"windowsterminal.exe", "openconsole.exe", "conhost.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe", "mintty.exe", "wsl.exe", "regedit.exe", "mmc.exe"}
 KABUK = {"explorer.exe", "searchhost.exe", "startmenuexperiencehost.exe", "searchapp.exe"}
+BASLAT = KABUK - {"explorer.exe"}  # başka yere tıklanınca kapananlar
+PROGRAM = set("exe msi bat cmd ps1 vbs js scr lnk reg hta jar iso".split())  # açılınca çalışan dosyaların uzantıları
 # Delete burada yalnızca seçili şekli, hücreyi veya yazıyı siler, Ctrl+Z geri getirir: onay gerekmez
 GERI_ALINIR = {"mspaint.exe", "paintdotnet.exe", "winword.exe", "excel.exe", "powerpnt.exe", "notepad.exe"}
-KUTU, BELGE = 50004, 50030  # UI Automation türleri: Edit, Document
+KUTU, BELGE, OGE = 50004, 50030, 50007  # UI Automation türleri: Edit, Document, ListItem
 YAZI = (KUTU, BELGE)
 DUGME = (50000, 50005, 50011, 50031)  # Button, Hyperlink, MenuItem, SplitButton
-ADLI = (*DUGME, 50002, 50007, 50013, 50019, 50024)  # CheckBox, ListItem, RadioButton, TabItem, TreeItem
+ADLI = (*DUGME, 50002, OGE, 50013, 50019, 50024)  # CheckBox, ListItem, RadioButton, TabItem, TreeItem
 _SEKIL = re.compile(r"\b(kare|daire|cember|dikdortgen|oval|elips|ucgen|cizgi|yildiz|ok|sekil|ciz\w*)")
 TUVAL = {"mspaint.exe": "image"}  # çizim alanının UI Automation kimliği
 YAKIN = 0.08  # ada göre düzeltme en çok ekran eninin bu kadarı uzağa gider
@@ -62,6 +72,11 @@ UZATILMIS = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2E}
 
 SECILI = "Yeni çizilen şekil seçili kalır ve renk değişince o da boyanır: rengi değiştirmeden önce çizim alanında boş bir yere bir kez tıkla. Esc kullanma, şekli siler."
 KAPALI = "Ekran kapalı, bu işlem yapılmadı. Önce ekran_ac aracını çağır, gelen görüntüye bakıp yeniden yap. Olmadan “yaptım” deme."
+SATIR_SONU = "Burada satır sonu Enter yerine geçebilir, yazılmadı. Tek satır olarak yaz; Enter gerekiyorsa tus aracını kullan."
+BASLAT_OZET = "Pencereye tıklamak Başlat'ı kapatır: sözle veya telefondan “evet” deyin."
+BASLAT_NOT = "“Evet”i sözle ya da telefondan iste, penceredeki düğmeyi önerme. Uygulama açmak içinse Enter'a gerek yok: onay_iptal ile vazgeçip uygulama_ac aracını kullan."
+SIFRE = "Burası şifre kutusu. Şifreyi yalnızca kullanıcı yazar; ona söyle ve bekle."
+YAPILAMADI = {"hata": "Ekran zamanında yanıt vermedi, hiçbir şeye basılmadı. Yeniden bakıp gerekirse yeniden onay iste."}
 ARAYA_GIRDI = {"yapilmadi": "Kullanıcı bu sırada fareyi veya klavyeyi kendisi kullandı. Yeni görüntüye bak ve kaldığın yerden sürdür."}
 
 
@@ -75,6 +90,8 @@ class Nesne:
     surec: str = ""  # program dosyası, küçük harf
     pencere: int = 0
     baslik: str = ""
+    deger: str = ""  # Gezgin'in veya Başlat aramasının yazı kutusunda yazan
+    oge: str = ""  # Gezgin'deki dosya veya klasörün adı
 
 
 class Karisti(Exception):
@@ -88,9 +105,9 @@ class Durdu(Exception):
 # -- denetim ------------------------------------------------------------------------------
 
 
-def kritik(*adlar: str) -> str:
+def kritik(*adlar: str, desen: re.Pattern = _KRITIK) -> str:
     """Geri dönüşü zor bir işin adı: ilk uyan. Uzun yazı düğme adı değil, içeriktir."""
-    return next((a for a in adlar if len(a) <= 60 and _KRITIK.search(sade(a))), "")
+    return next((a for a in adlar if len(a) <= 60 and desen.search(sade(a))), "")
 
 
 def _icinde(t: tuple[int, int, int, int, str], x: int, y: int, pay: int = 0) -> bool:
@@ -118,6 +135,12 @@ def adla_bul(hedef: str, burada: str, x: int, y: int, adlilar: list[tuple[str, i
     return None
 
 
+def _ayni_yer(a: tuple[Nesne, tuple[int, int], str], b: tuple[Nesne, tuple[int, int], str]) -> bool:
+    """Sayaç gibi değişen sayılara ve birkaç piksellik kaymaya takılmaz."""
+    ad = lambda n: re.sub(r"\d+", "", n.ad)  # noqa: E731
+    return (ad(a[0]), a[0].pencere, a[0].oge) == (ad(b[0]), b[0].pencere, b[0].oge) and abs(a[1][0] - b[1][0]) + abs(a[1][1] - b[1][1]) <= 12
+
+
 def engel(n: Nesne) -> str:
     if n.surec in UCBIRIM or n.surec == "explorer.exe" and sade(n.baslik) in ("calistir", "run") or "terminal" in sade(n.ad).split():
         return "Komut satırında, Çalıştır penceresinde ve sistem araçlarında tıklanamaz ve yazılamaz. İşin başka bir penceredeyse önce onun görünen bir yerine veya görev çubuğundaki simgesine tıkla. İstenen pencereyi kapatmaksa pencere_kapat aracını çağır; başka bir şeyse kullanıcıya bunu kendisinin yapması gerektiğini söyle."
@@ -128,7 +151,7 @@ def yazi_engeli(n: Nesne, metin: str) -> str:
     if n.tur in DUGME:
         return "Burası yazı kutusu değil. Önce kutuya tıkla veya x ve y ver."
     if n.sifre:
-        return "Burası şifre kutusu. Şifreyi yalnızca kullanıcı yazar; ona söyle ve bekle."
+        return SIFRE
     if numara_gizli_mi(metin):
         return "Kart ve kimlik numarası yazılmaz. Kullanıcıya kendisinin yazmasını söyle."
     if n.surec in KABUK and _KOMUT.search(metin) or re.match(r"\s*(javascript|data|file|vbscript):", metin, re.I):
@@ -147,15 +170,54 @@ def tus_coz(tuslar: str) -> list[int]:
     return [] if 0x10 in degistiren and kodlar[-1] == 0x2E else kodlar  # shift+delete kalıcı siler
 
 
-def tus_onayi(n: Nesne, kodlar: list[int]) -> str:
-    """Bu tuş bir şey gönderebilir veya silebilir mi? Kullanıcıya söylenecek özet."""
+def _uzanti(ad: str) -> str:
+    return os.path.splitext(ad.strip())[1][1:].lower()
+
+
+def _indirilen_bilinir_mi(ad: str) -> bool:
+    """İndirilenler'deki klasör veya belge mi? Windows uzantıyı gizliyor olabilir: önce diskteki adına bakılır."""
+    try:
+        olan = [y for y in dosyalar.klasorler()["İndirilenler"].iterdir() if ad in (y.name, y.stem)]
+        return all(y.is_dir() or _uzanti(y.name) in dosyalar.ACILIR for y in olan) if olan else _uzanti(ad) in dosyalar.ACILIR
+    except (OSError, KeyError):
+        return _uzanti(ad) in dosyalar.ACILIR
+
+
+def acma_onayi(n: Nesne, hedef: str = "") -> str:
+    """Gezgin'de açılacak şey bir program olabilir mi? Ad okunamadıysa modelin söylediğine bakılır."""
+    if n.surec != "explorer.exe":
+        return ""
+    indirilen = n.oge and {"indirilenler", "downloads"} & set(sade(n.baslik).split())
+    if any(_uzanti(a) in PROGRAM for a in ([n.oge] if n.oge else hedef.split())) or indirilen and not _indirilen_bilinir_mi(n.oge):
+        return f"“{(n.oge or hedef)[:80]}” açılacak ({n.baslik[:60]}). Program olabilir."
+    return ""
+
+
+def odeme_dugmesi(n: Nesne, dugmeler: Callable[[], list[str]]) -> str:
+    """Tarayıcıda arama dışındaki bir kutuda Enter, sayfadaki ödeme düğmesi yerine geçebilir: o düğmenin adı."""
+    if n.tur != KUTU or n.surec.removesuffix(".exe") not in bilgisayar.TARAYICI or _ARAMA.search(sade(n.ad)):
+        return ""
+    return kritik(*dugmeler(), desen=_ODEME)
+
+
+def tus_onayi(n: Nesne, kodlar: list[int], dugmeler: Callable[[], list[str]] = list) -> str:
+    """Bu tuş bir şey gönderebilir, silebilir veya çalıştırabilir mi? Kullanıcıya söylenecek özet. `dugmeler`: web sayfasındakilerin adları."""
     son = kodlar[-1]
-    if son == 0x2E and n.tur not in YAZI and n.surec not in GERI_ALINIR:
+    if son == 0x2E and n.tur not in YAZI and n.surec not in GERI_ALINIR or n.surec == "explorer.exe" and 0x11 in kodlar and son == ord("D"):
         return f"“{n.baslik}” penceresinde seçili olan silinecek."
+    if 0x12 in kodlar and son == ord("S") and _OUTLOOK.search(sade(f"{n.baslik} {n.surec}")):
+        return f"“{n.baslik}” penceresinde yazılan gönderilecek."
     if son in (0x0D, 0x20) and n.tur in DUGME and kritik(n.ad):
         return f"“{n.ad}” düğmesine basılacak."
+    if son == 0x0D and n.surec in KABUK and n.tur in YAZI:
+        icerik = n.deger if len(n.deger) <= 120 else n.deger[:119] + "…"
+        return f"“{n.baslik[:60] or n.ad[:60]}” penceresindeki kutuda Enter'a basılacak. " + (f"Kutuda yazan: “{icerik}”" if icerik else "Kutuda yazan okunamadı.")
+    if son == 0x0D and (ozet := acma_onayi(n)):
+        return ozet
     if son == 0x0D and (0x11 in kodlar or _MESAJ.search(sade(f"{n.baslik} {n.surec.removesuffix('.exe')}")) or n.tur in YAZI and len(n.ad) <= 60 and _MESAJ_KUTUSU.search(sade(n.ad))):
         return f"“{n.baslik}” penceresinde yazılan gönderilecek."
+    if son == 0x0D and (ad := odeme_dugmesi(n, dugmeler)):
+        return f"“{n.baslik[:60]}” sayfasında Enter'a basılacak; “{ad}” düğmesinin yerine geçebilir."
     return ""
 
 
@@ -185,6 +247,9 @@ class EkranYok:
     def kilitli(self) -> bool:
         return False
 
+    def esc_basili(self) -> bool:
+        return False
+
 
 class Ekran(EkranYok):
     """`aygit`: gerçek Windows ya da testlerdeki yerine geçen. Bütün işler tek iş parçacığında sırayla yapılır."""
@@ -199,6 +264,7 @@ class Ekran(EkranYok):
         self.son_kare, self.son_tiklar = 0, []  # modelin gördüğü son görüntünün özeti; o görüntüdeyken basılan yerler
         self.esc_bizden = 0.0  # Esc'e en son biz bastık
         self.mesgul = False  # fareyi veya klavyeyi şu an biz kullanıyoruz
+        self.iptal = threading.Event()  # süren onaylı işin süresi doldu: artık basmasın
         self.ipucu = ""  # son görüntüyle birlikte modele söylenecek
         self.havuz = ThreadPoolExecutor(1, "ekran", aygit.baslat)
         self.yayin = ThreadPoolExecutor(1, "ekran-yayin", aygit.yayin_baslat)  # telefona giden görüntü işlemleri bekletmesin
@@ -206,6 +272,9 @@ class Ekran(EkranYok):
 
     def kilitli(self) -> bool:
         return self.aygit.kilitli()
+
+    def esc_basili(self) -> bool:
+        return self.aygit.esc_basili()
 
     def canli(self) -> bytes:
         """Telefona giden görüntü: modele gidenden daha sıkışık. `yayin` iş parçacığında çalışır."""
@@ -306,7 +375,7 @@ class Ekran(EkranYok):
         if self.adim >= EN_COK_ADIM:
             self.kapat("İş çok uzun sürdüğü için durduruldu.")
             return {"hata": f"{EN_COK_ADIM} adımda bitmedi, durduruldu. Nerede kaldığını söyle, sürdüreyim mi diye sor."}
-        self.adim, self.birak, self.son_is = self.adim + 1, False, time.monotonic()
+        self.adim, self.birak, self.iptal, self.son_is = self.adim + 1, False, threading.Event(), time.monotonic()
         if time.monotonic() - self.son_el < EL_SN:
             son = time.monotonic() + 8
             while time.monotonic() - self.son_el < EL_SN and time.monotonic() < son and self.acik:
@@ -328,7 +397,7 @@ class Ekran(EkranYok):
             self.mesgul, self.son_is = False, time.monotonic()
 
     def _surer(self) -> None:
-        if not self.acik or self.birak or self.aygit.esc_basili():
+        if not self.acik or self.birak or self.iptal.is_set() or self.aygit.esc_basili():
             raise Durdu
 
     def _nokta(self, x: float, y: float) -> tuple[int, int]:
@@ -360,47 +429,72 @@ class Ekran(EkranYok):
 
     def _bas(self, x: int, y: int, tur: str) -> None:
         self._git(x, y)
+        self._surer()
         for _ in range(2 if tur == "cift" else 1):
             for basili in (True, False):
                 self.aygit.dugme("sag" if tur == "sag" else "sol", basili)
                 time.sleep(0.03)
 
     def _onayli(self, n: Nesne, bak: Callable[[], Nesne], is_: Callable[[], dict]) -> Callable[[], dict]:
-        """Onaydan sonra yapılacak iş. Bu arada ekran değiştiyse basmaz."""
+        """Onaydan sonra yapılacak iş: sonucunu bekler, olay döngüsünde çağrılmaz. Bu arada ekran değiştiyse veya süresi dolduysa basmaz."""
 
-        def yap() -> dict:
+        def yap(iptal: threading.Event) -> dict:
             if not self.acik:
                 return {"hata": "Ekran bu arada kapandı, hiçbir şey yapılmadı."}
+            self.iptal = iptal
             self.gizle()
             self.aygit.one(n.pencere)
             time.sleep(0.2)
             simdi = bak()
-            if (simdi.ad, simdi.pencere) != (n.ad, n.pencere):
+            if (simdi.ad, simdi.pencere, simdi.deger, simdi.oge) != (n.ad, n.pencere, n.deger, n.oge):
                 return {"hata": "Ekran bu arada değişti, basılmadı. Yeniden bakıp gerekirse yeniden onay iste."}
             return self._elle(is_)
 
-        return lambda: self.havuz.submit(yap).result(8)
+        def onaylandi() -> dict:
+            iptal, self.birak = threading.Event(), False
+            g = self.havuz.submit(yap, iptal)
+            try:
+                return g.result(ONAY_SN)
+            except TimeoutError:
+                iptal.set()
+            try:  # tam o anda basılmış olabilir: doğrusu söylensin
+                return YAPILAMADI if g.cancel() else g.result(1.5)
+            except TimeoutError:
+                return YAPILAMADI
 
-    def tikla(self, x: float, y: float, hedef: str, tur: str = "sol") -> dict:
+        return onaylandi
+
+    def hedefle(self, x: float, y: float, hedef: str) -> tuple[Nesne, tuple[int, int], str]:
+        """Gerçekte basılacak yerde duran, o yer ve modelin gösterdiğinden başkaysa orada ne olduğu. Denetim, onay ve telefondaki işaret buna göredir."""
+        px, py = self._nokta(x, y)
+        n = self.aygit.nesne(px, py)
+        if not self._engel(n) and n.tur != KUTU and not ad_puani(n.ad, hedef) == len(_sozler(hedef)) and (yer := adla_bul(hedef, n.ad, px, py, self.aygit.adlilar(n.pencere), self.aygit.boyut()[0] * YAKIN)):
+            dogru = self.aygit.nesne(*yer)
+            if dogru.pencere == n.pencere and dogru.ad and dogru.ad != n.ad:
+                return dogru, yer, n.ad[:40] or "başka bir şey"
+        return n, (px, py), ""
+
+    def tikla(self, x: float, y: float, hedef: str, tur: str = "sol", gosterilen: tuple[Nesne, tuple[int, int], str] | None = None) -> dict:
+        """`gosterilen`: telefonda işaretlenen, `hedefle`nin döndürdüğü. Bu arada değiştiyse basılmaz."""
+
         def is_() -> dict:
-            px, py = self._nokta(x, y)
-            n = self.aygit.nesne(px, py)
+            n, (px, py), baska = self.hedefle(x, y, hedef)
             if neden := self._engel(n):
                 return {"hata": neden}
-            ek = {}
-            if n.tur != KUTU and not ad_puani(n.ad, hedef) == len(_sozler(hedef)) and (yer := adla_bul(hedef, n.ad, px, py, self.aygit.adlilar(n.pencere), self.aygit.boyut()[0] * YAKIN)):
-                dogru = self.aygit.nesne(*yer)  # denetim ve onay, gerçekten basılacak olan için yapılır
-                if dogru.pencere == n.pencere and dogru.ad and dogru.ad != n.ad:
-                    ek = {"not": f"Verdiğin noktada “{n.ad[:40] or 'başka bir şey'}” vardı, yakındaki “{dogru.ad[:40]}” düğmesine basıldı."}
-                    (px, py), n = yer, dogru
+            if gosterilen and not _ayni_yer(gosterilen, (n, (px, py), baska)):
+                return {"yapilmadi": "Telefonda gösterilen yer bu arada değişti, basılmadı. Yeni görüntüye bakıp yeniden iste."}
+            ek = {"not": f"Verdiğin noktada “{baska}” vardı, yakındaki “{n.ad[:40]}” düğmesine basıldı."} if baska else {}
 
             def bas() -> dict:
                 self._bas(px, py, tur)
                 return {"tiklandi": n.ad[:80] or hedef, **ek}
 
             # Windows sayfanın içini söyleyemiyorsa (yalnız "belge" diyorsa) modelin söylediği ada bakılır
-            if tur != "sag" and n.tur != KUTU and (ad := kritik(*(() if n.tur == BELGE else (n.ad,)), hedef)):
-                return {"ozet": f"“{ad}” düğmesine basılacak ({n.baslik[:60]}).", "dugme": "Evet, bas", "yap": self._onayli(n, lambda: self.aygit.nesne(px, py), bas)}
+            adlar, yap = (*(() if n.tur == BELGE else (n.ad,)), hedef), self._onayli(n, lambda: self.aygit.nesne(px, py), bas)
+            if tur != "sag" and n.tur != KUTU and ((ad := kritik(*adlar)) or (ad := kritik(*adlar, desen=_YANIT)) and self.aygit.odak().tur == KUTU):
+                return {"ozet": f"“{ad}” düğmesine basılacak ({n.baslik[:60]}).", "dugme": "Evet, bas", "yap": yap}
+            if tur == "cift" and (ozet := acma_onayi(n, hedef)):
+                return {"ozet": ozet, "dugme": "Evet, aç", "yap": yap}
             if self._bosuna_mi(x, y, tur):
                 return {"hata": "Buraya iki kez basıldı ama ekranda hiçbir şey değişmedi, bu kez basılmadı. Aynı yere yeniden basma. Başka bir yol dene; yoksa ekranı kapatıp kullanıcıya neyin olmadığını söyle."}
             return bas()
@@ -418,18 +512,38 @@ class Ekran(EkranYok):
             n = self.aygit.odak()
             if neden := self._engel(n) or yazi_engeli(n, metin):
                 return {"hata": neden}
+            if "\n" in metin and (n.surec in KABUK or odeme_dugmesi(n, self.aygit.sayfa_dugmeleri)):
+                return {"hata": SATIR_SONU}
             if yerine:
                 self.aygit.tus([0x11, 0x41])
-            for i, satir in enumerate(metin.replace("\r", "").split("\n")):
-                if i:
-                    self.aygit.tus([0x10, 0x0D])  # yalnız Enter, mesajlaşmada gönderir
-                for j in range(0, len(satir), 6):
-                    self._surer()
-                    self.aygit.harf(satir[j : j + 6])
-                    time.sleep(0.01)
-            return {"yazildi": True, "kutu": n.ad[:80]}
+            return self._harfler(n, metin.replace("\r", ""))
 
         return self._yap(is_)
+
+    def _harfler(self, n: Nesne, metin: str) -> dict:
+        """Parça parça yazar. Öne başka pencere gelirse veya kullanıcı fareye ya da klavyeye dokunursa durur: gerisi yanlış yere yazılmasın."""
+        a, pencere, yazilan = self.aygit, n.pencere, 0
+        (x, y), basili = a.konum(), a.basili_tuslar()
+        for parca in re.findall(r"\n|[^\n]{1,6}", metin):
+            self._surer()
+            neden, (sx, sy) = "", a.konum()
+            if abs(sx - x) + abs(sy - y) > 12 or a.basili_tuslar() - basili:
+                neden, self.son_el = "Kullanıcı bu sırada fareyi veya klavyeyi kullandı", time.monotonic()
+            elif a.onde() != pencere:
+                yeni = a.odak()
+                if {n.surec, yeni.surec} <= BASLAT and not (self._engel(yeni) or yazi_engeli(yeni, metin)):
+                    pencere = yeni.pencere  # Başlat'ta yazmaya başlayınca arama penceresi açılır
+                else:
+                    neden = "Öne başka bir pencere geldi"
+            if neden:
+                return {"yapilmadi": f"{neden}, yazma yarıda kaldı: {len(metin)} karakterin {yazilan} tanesi yazıldı" + (f", “{metin[:yazilan][-30:]}” ile bitiyor" if yazilan else "") + ". Yeni görüntüye bak, baştan değil kaldığın yerden sürdür."}
+            if parca == "\n":
+                a.tus([0x10, 0x0D])  # yalnız Enter, mesajlaşmada gönderir
+            else:
+                a.harf(parca)
+            yazilan += len(parca)
+            time.sleep(0.01)
+        return {"yazildi": True, "kutu": n.ad[:80]}
 
     def tus(self, tuslar: str) -> dict:
         def is_() -> dict:
@@ -438,17 +552,22 @@ class Ekran(EkranYok):
             n = self.aygit.odak()
             if neden := self._engel(n):
                 return {"hata": neden}
+            yazar = kodlar[-1] == 0x20 or 0x30 <= kodlar[-1] <= 0x5A  # boşluk, rakam, harf
+            if n.sifre and yazar and (kodlar[-1] == ord("V") or not {0x11, 0x12} & set(kodlar)):  # ctrl+v de yazar
+                return {"hata": SIFRE}
             if kodlar == [0x1B] and self.aygit.tuval():  # Paint'te Esc, yeni çizilen şekli siliyor
                 return {"hata": f"Esc'e basılmadı. {SECILI} Bir şekli gerçekten silmek için delete veya ctrl+z kullan."}
 
             def bas() -> dict:
                 if 0x1B in kodlar:
                     self.esc_bizden = time.monotonic()
+                self._surer()
                 self.aygit.tus(kodlar)
                 return {"basildi": tuslar}
 
-            if ozet := tus_onayi(n, kodlar):
-                return {"ozet": ozet, "dugme": "Evet, yap", "yap": self._onayli(n, self.aygit.odak, bas)}
+            if ozet := tus_onayi(n, kodlar, self.aygit.sayfa_dugmeleri):
+                h = {"ozet": ozet, "dugme": "Evet, yap", "yap": self._onayli(n, self.aygit.odak, bas)}
+                return {**h, "ozet": f"{ozet} {BASLAT_OZET}", "not": BASLAT_NOT} if n.surec in BASLAT and n.tur in YAZI else h
             return bas()
 
         return self._yap(is_)
@@ -659,9 +778,9 @@ class Windows:
         baslik = ctypes.create_unicode_buffer(256)
         u.GetWindowTextW(h, baslik, 256)
         u.GetWindowThreadProcessId(h, ctypes.byref(pid))
-        ad, tur, sifre = "", 0, False
+        ad, tur, sifre, deger, oge, surec = "", 0, False, "", "", program(pid.value)
         try:
-            e = bul()
+            e = ilk = bul()
             tur, sifre = e.CurrentControlType, bool(e.CurrentIsPassword)
             for _ in range(4):  # düğmenin içindeki yazı veya simge gelmiş olabilir: düğmenin kendisine çık
                 if not e:
@@ -674,9 +793,16 @@ class Windows:
                 if tur in YAZI:
                     break
                 e = self.gezgin.GetParentElement(e)
+            if surec in KABUK and tur in YAZI and not sifre:
+                deger = str(ilk.GetCurrentPropertyValue(30045) or "")[:500]  # ValueValue
+            for _ in range(4 if surec == "explorer.exe" else 0):  # ayrıntılar görünümünde sütundaki yazı gelir: dosyanın kendisine çık
+                if not ilk or ilk.CurrentControlType == OGE:
+                    oge = (ilk.CurrentName or "").strip() if ilk else ""
+                    break
+                ilk = self.gezgin.GetParentElement(ilk)
         except Exception as hata:  # COMError: uygulama yanıt vermiyor veya nesne kayboldu
             log.info("Ekrandaki nesne okunamadı: %s", type(hata).__name__)
-        return Nesne(ad, tur, sifre, program(pid.value), h, baslik.value)
+        return Nesne(ad, tur, sifre, surec, h, baslik.value, deger, oge)
 
     def nesne(self, x: int, y: int) -> Nesne:
         return self._nesne(self.u.WindowFromPoint(w.POINT(x, y)), lambda: self.uia.ElementFromPoint(self.nokta(x, y)))
@@ -699,6 +825,31 @@ class Windows:
             log.info("Penceredeki düğmeler okunamadı: %s", type(hata).__name__)
             return []
         return [(ad, (r.left + r.right) // 2, (r.top + r.bottom) // 2) for ad, r in liste if ad and r.right > r.left]
+
+    def sayfa_dugmeleri(self) -> list[str]:
+        """Odaktaki kutunun web sayfasındaki düğmelerin adları, görünmeyenler dahil. Tarayıcının kendi düğmeleri ve sekmeleri girmez."""
+        a, sayfa = self.uia, None
+        try:
+            e = a.GetFocusedElement()
+            while e := self.gezgin.GetParentElement(e):
+                sayfa = e if e.CurrentControlType == BELGE else sayfa  # en dıştaki: ödeme formu çerçeve içinde olabilir
+            if not sayfa:
+                return []
+            istek = a.CreateCacheRequest()
+            istek.AddProperty(30005)  # Name
+            hepsi = sayfa.FindAllBuildCache(4, a.CreatePropertyCondition(30003, DUGME[0]), istek)  # Descendants, ControlType
+            return [e.CachedName or "" for e in map(hepsi.GetElement, range(hepsi.Length))]
+        except Exception as hata:  # COMError: sayfa değişti veya yanıt vermiyor
+            log.info("Sayfadaki düğmeler okunamadı: %s", type(hata).__name__)
+            return []
+
+    def onde(self) -> int:
+        h = self.u.GetForegroundWindow()
+        return self.u.GetAncestor(h, 2) or h or 0
+
+    def basili_tuslar(self) -> set[int]:
+        """Şu an basılı duran tuşlar ve fare düğmeleri. `harf`in ürettiği tuş (VK_PACKET) sayılmaz."""
+        return {k for k in range(1, 255) if k != 0xE7 and self.u.GetAsyncKeyState(k) & 0x8000}
 
     def tuval(self) -> tuple[int, int, int, int, str] | None:
         """Öndeki pencere bir çizim programıysa çizim alanının görünen yeri ve adı. Paint adında seçili aracı söyler."""

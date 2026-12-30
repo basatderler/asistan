@@ -489,8 +489,7 @@ function onayGoster(onay) {
 async function onayKarar(kabul) {
   if (onayNo === null) return;
   const r = await fetch('/onay', { method: 'POST', body: JSON.stringify({ no: onayNo, kabul }) });
-  const s = await r.json();
-  bilgi(s.hata ?? s.iptal ?? (s.silindi ? `Silindi: ${s.silindi}. ${s.not}` : s.unutuldu ? `Unutuldu: ${s.unutuldu}.` : 'Yapıldı.'));
+  bilgi((await r.json()).yazi);
 }
 $('onayla').onclick = () => onayKarar(true);
 $('vazgec').onclick = () => onayKarar(false);
@@ -521,22 +520,26 @@ function hafizaGoster(liste) {
     );
   }
 }
-$('ogrenme').onchange = () => fetch('/ayar', { method: 'POST', body: JSON.stringify({ ogrenme: $('ogrenme').checked ? 'acik' : 'kapali' }) });
+/** İzinler her zaman bilgisayarda kayıtlı olan hâli gösterir: kaydedilemeyen değişiklik geri alınır. */
+async function izinYaz(yeni) {
+  const s = await (await fetch('/ayar', { method: 'POST', body: JSON.stringify(yeni) })).json();
+  if (s.hata) bilgi(s.hata);
+  for (const ad of ['ekran', 'ogrenme']) $(ad).checked = (s.ayar ?? s)[ad] === 'acik';
+}
+$('ogrenme').onchange = () => izinYaz({ ogrenme: $('ogrenme').checked ? 'acik' : 'kapali' });
 $('hafizaac').onclick = () => $('hafizakutu').showModal();
 $('hafizakapat').onclick = () => $('hafizakutu').close();
 
 // -- ekranı kullanma izni ---------------------------------------------------------------
 
-const ekranAyarla = (acik) => fetch('/ayar', { method: 'POST', body: JSON.stringify({ ekran: acik ? 'acik' : 'kapali' }) });
 $('ekran').onchange = () => {
-  if (!$('ekran').checked) return ekranAyarla(false);
+  if (!$('ekran').checked) return izinYaz({ ekran: 'kapali' });
   $('ekran').checked = false; // izin verilene kadar kapalı görünsün
   $('ekrankutu').showModal();
 };
 $('ekranvazgec').onclick = () => $('ekrankutu').close();
 $('ekranizin').onclick = async () => {
-  await ekranAyarla(true);
-  $('ekran').checked = true;
+  await izinYaz({ ekran: 'acik' });
   $('ekrankutu').close();
 };
 

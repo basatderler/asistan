@@ -12,6 +12,7 @@ import pytest
 import sunucu
 from conftest import BITTI, SahteGemini, arac, duyulan, icerik, ses, soylenen
 from ekran import BELGE, KUTU, Ekran, Nesne, kritik, tus_coz, tus_onayi, yazi_engeli
+from google.genai import types
 from playwright.async_api import expect
 from test_pencere import sayfa  # noqa: F401
 from test_sunucu import gunluk, http, oku  # noqa: F401
@@ -28,6 +29,7 @@ class SahteAygit:
         self.her_adimda = self.hazirlaniyor = lambda: None
         self.uyanik_mi, self.birakilan = False, 0
         self.dugmeler, self.cizim = [], None  # penceredeki adlı düğmeler; çizim alanı
+        self.sayfa, self.onde_, self.basili_ = [], None, set()  # web sayfasındaki düğmeler; odaktakinden farklıysa öndeki pencere; kullanıcının bastığı tuşlar
 
     def baslat(self): ...
 
@@ -50,6 +52,15 @@ class SahteAygit:
 
     def tuval(self):
         return self.cizim
+
+    def sayfa_dugmeleri(self):
+        return self.sayfa
+
+    def onde(self):
+        return self.odakta.pencere if self.onde_ is None else self.onde_
+
+    def basili_tuslar(self):
+        return set(self.basili_)
 
     def one(self, h):
         self.olan.append(f"öne {h}")
@@ -125,12 +136,12 @@ def bekle(kosul, sure=3.0):
 # -- denetim
 
 
-@pytest.mark.parametrize("ad", ["Gönder", "Şimdi gönder", "Send", "Sil", "Öde", "Satın al", "Siparişi onayla", "Paylaş", "Tümünü kabul et", "Çöp kutusunu boşalt", "KALDIR", "Abone ol"])
+@pytest.mark.parametrize("ad", ["Gönder", "Şimdi gönder", "Send", "Sil", "Öde", "Satın al", "Siparişi onayla", "Paylaş", "Tümünü kabul et", "Çöp kutusunu boşalt", "KALDIR", "Abone ol", "Ödemeyi tamamla", "Siparişi tamamla", "Alışverişi tamamla", "Tamamla", "Hemen al", "Şimdi al", "Submit", "Yorum yap", "Yorum gönder"])
 def test_kritik_dugme(ad):
     assert kritik(ad) == ad
 
 
-@pytest.mark.parametrize("ad", ["Gönderilenler", "Kaydet", "Silgi", "Postalarda ara", "Yeni ileti", "Ödemeler", "Paylaşılanlar", "", "Merhaba, faturayı dün ödedim ama siparişi vermeden önce mutlaka gönder demiştim"])
+@pytest.mark.parametrize("ad", ["Gönderilenler", "Kaydet", "Silgi", "Postalarda ara", "Yeni ileti", "Ödemeler", "Paylaşılanlar", "", "Ödeme yöntemleri", "Tamamlananlar", "Görevi tamamla", "Yorumlar", "Şimdi alışverişe başla", "Yanıtla", "Merhaba, faturayı dün ödedim ama siparişi vermeden önce mutlaka gönder demiştim"])
 def test_kritik_olmayan(ad):
     assert not kritik(ad)
 
@@ -376,6 +387,52 @@ def test_gercek_goruntu_ve_nesne():
     assert veri[:2] == b"\xff\xd8" and veri[-2:] == b"\xff\xd9" and olcu == (min(en, 1280), round(boy * min(1, 1280 / en)))
     n = e.havuz.submit(e.aygit.nesne, en // 2, boy // 2).result(10)
     assert n.pencere and n.surec
+
+
+
+class Oge:
+    """UI Automation öğesinin yerine geçer. Bulunamayan üst öğe None'dır, boş COM göstergesi gibi."""
+
+    CurrentIsPassword = False
+
+    def __init__(self, tur, ad="", ust=None, deger="", dugmeler=()):
+        self.CurrentControlType, self.CurrentName, self.CachedName, self.ust, self.deger, self.dugmeler = tur, ad, ad, ust, deger, dugmeler
+
+    def GetCurrentPropertyValue(self, no):
+        return {30045: self.deger}[no]
+
+    def FindAllBuildCache(self, kapsam, kosul, istek):
+        assert (kapsam, kosul) == (4, (30003, 50000))
+        return type("Dizi", (), {"Length": len(self.dugmeler), "GetElement": lambda _, i: Oge(50000, self.dugmeler[i])})()
+
+
+def okuyan(monkeypatch, oge, surec):
+    monkeypatch.setattr(ekran, "program", lambda pid: surec)
+    a = object.__new__(ekran.Windows)  # gerçek ekrana dokunmadan yalnızca okuma kodu
+    a.u = type("U", (), {"GetAncestor": lambda _, h, k: h, "GetForegroundWindow": lambda _: 9, "GetWindowTextW": lambda *_: 0, "GetWindowThreadProcessId": lambda *_: 0, "GetAsyncKeyState": lambda _, k: -32768 if k in (0x41, 0xE7) else 1})()
+    istek = type("Istek", (), {"AddProperty": lambda *_: None})()
+    a.uia = type("A", (), {"GetFocusedElement": lambda _: oge, "CreateCacheRequest": lambda _: istek, "CreatePropertyCondition": lambda _, no, d: (no, d)})()
+    a.gezgin = type("G", (), {"GetParentElement": lambda _, e: e.ust})()
+    return a
+
+
+def test_windows_kutunun_icerigini_ve_dosyanin_adini_okur(monkeypatch, caplog):
+    assert okuyan(monkeypatch, Oge(50004, "Adres", deger="Belgeler"), "explorer.exe").odak().deger == "Belgeler"
+    assert okuyan(monkeypatch, Oge(50004, "Kutu", deger="özel"), "chrome.exe").odak().deger == ""  # yalnızca kabukta okunur
+    gizli = Oge(50004, "Parola", deger="özel")
+    gizli.CurrentIsPassword = True
+    assert okuyan(monkeypatch, gizli, "explorer.exe").odak().deger == ""
+    satir = Oge(50007, "kur.exe", Oge(50008, "Öğeler"))
+    assert okuyan(monkeypatch, Oge(50020, "Uygulama", satir), "explorer.exe").odak().oge == "kur.exe"  # ayrıntılar görünümünün sütunu
+    assert okuyan(monkeypatch, satir, "chrome.exe").odak().oge == "" and okuyan(monkeypatch, Oge(50008, "Öğeler"), "explorer.exe").odak().oge == ""
+    assert not caplog.records
+
+
+def test_windows_sayfanin_dugmelerini_okur(monkeypatch, caplog):
+    sayfa = Oge(50030, "Ödeme", Oge(50032, "Tarayıcı"), dugmeler=("Vazgeç", "Ödemeyi tamamla"))
+    a = okuyan(monkeypatch, Oge(50004, "Ad", Oge(50030, "çerçeve", Oge(50026, "", sayfa))), "chrome.exe")
+    assert a.sayfa_dugmeleri() == ["Vazgeç", "Ödemeyi tamamla"] and a.onde() == 9 and a.basili_tuslar() == {0x41}
+    assert okuyan(monkeypatch, Oge(50004, "Adres çubuğu", Oge(50032, "Tarayıcı")), "chrome.exe").sayfa_dugmeleri() == [] and not caplog.records
 
 
 # -- baştan sona
@@ -704,3 +761,467 @@ def test_ekran_degismeden_ayni_yere_durmadan_basmaz():
     a.goruntu = lambda kalite=80: b"degisti"
     e.goruntu()
     assert "tiklandi" in e.tikla(500, 300, "Yeni")  # ekran değişince aynı yere de
+
+
+# -- onay gerektirenler
+
+
+def test_yanitla_ancak_yazi_yazilirken_onay_ister():
+    a, e = kur({(5, 5): Nesne("Yanıtla", DUGME, pencere=1, baslik="Video"), (6, 6): Nesne("", 50006, pencere=1)}, odakta=Nesne("Yanıtınız", KUTU, pencere=1))
+    assert "Yanıtla" in e.tikla(5, 5, "Yanıtla")["ozet"] and "yap" in e.tikla(6, 6, "Reply") and a.olan == []
+    a.odakta = Nesne("Gelen Kutusu", BELGE, pencere=1)  # e-posta okunuyor: düğme yalnızca yanıt penceresini açar
+    assert e.tikla(5, 5, "Yanıtla") == {"tiklandi": "Yanıtla"}
+    e.kapat()
+
+
+@pytest.mark.parametrize("n, tuslar, soz", [
+    (Nesne("eski.pdf", 50007, surec="explorer.exe", baslik="Belgeler"), "ctrl+d", "silinecek"), (Nesne("İleti gövdesi", BELGE, surec="outlook.exe", baslik="Toplantı - İleti"), "alt+s", "gönderilecek"),
+    (Nesne("İleti", KUTU, surec="olk.exe", baslik="Posta"), "alt+s", "gönderilecek"), (Nesne("İleti", KUTU, surec="chrome.exe", baslik="Posta - Outlook - Google Chrome"), "alt+s", "gönderilecek"),
+    (Nesne("Haber", BELGE, surec="chrome.exe", baslik="Haber - Google Chrome"), "ctrl+d", ""), (Nesne("Metin", BELGE, surec="notepad.exe", baslik="Not Defteri"), "alt+s", ""),
+])  # fmt: skip
+def test_silen_ve_gonderen_kisayollar(n, tuslar, soz):
+    ozet = tus_onayi(n, tus_coz(tuslar))
+    assert soz in ozet and bool(ozet) is bool(soz)
+
+
+@pytest.mark.parametrize("kutu, surec, sayfa_, onayli", [
+    ("Kart üzerindeki ad", "chrome.exe", ["Geri", "Siparişi tamamla"], True), ("Tutar", "msedge.exe", ["Havale"], True), ("Miktar", "firefox.exe", ["Pay now"], True), ("Adres", "chrome.exe", ["Ödeme yap"], True), ("", "chrome.exe", ["Satın al"], True),
+    ("Ürün, kategori veya marka ara", "chrome.exe", ["Satın al"], False), ("Adres ve arama çubuğu", "chrome.exe", ["Satın al"], False), ("Aradığınız ürünü yazın", "chrome.exe", ["Satın al"], False), ("Search", "chrome.exe", ["Checkout"], False),
+    ("Kullanıcı adı", "chrome.exe", ["Giriş yap", "Ödeme yöntemleri", "Paylaş"], False), ("Kullanıcı adı", "chrome.exe", [], False), ("Tutar", "excel.exe", ["Öde"], False),
+])  # fmt: skip
+def test_odeme_sayfasinda_enter(kutu, surec, sayfa_, onayli):
+    a, e = kur(odakta=Nesne(kutu, KUTU, surec=surec, pencere=1, baslik="Sepetim"))
+    a.sayfa = sayfa_
+    s = e.tus("enter")
+    assert ("yap" in s, a.olan) == ((True, []) if onayli else (False, [(13,)]))
+    assert not onayli or sayfa_[-1] in s["ozet"]
+    if onayli:  # satır sonu da Enter yerine geçebilir
+        assert "satır sonu" in e.yaz("4\n")["hata"] and a.olan == [] and e.yaz("4")["yazildi"]
+    e.kapat()
+
+
+def test_kabuk_kutusunda_enter_icerigi_gosterir():
+    a, e = kur(odakta=Nesne("Arama kutusu", KUTU, surec="searchhost.exe", pencere=1, baslik="Ara", deger="hesap makinesi"))
+    s = e.tus("enter")
+    assert "“hesap makinesi”" in s["ozet"] and a.olan == []
+    a.odakta = Nesne("Arama kutusu", KUTU, surec="searchhost.exe", pencere=1, baslik="Ara", deger="başka bir şey")
+    assert "değişti" in s["yap"]()["hata"] and (13,) not in a.olan  # gösterilenden başkası çalışmaz
+    a.odakta = Nesne("Adres", KUTU, surec="explorer.exe", pencere=1, baslik="Belgeler", deger="x" * 500)
+    ozet = e.tus("ctrl+enter")["ozet"]
+    assert "x" * 100 in ozet and "x" * 121 not in ozet and "…" in ozet
+    a.odakta = Nesne("Adres", KUTU, surec="explorer.exe", pencere=1, baslik="Belgeler")
+    assert "okunamadı" in e.tus("enter")["ozet"]
+    assert "satır sonu" in e.yaz("hesap makinesi\n")["hata"] and (13,) not in a.olan
+    e.kapat()
+
+
+def dosya_ogesi(ad, baslik="Belgeler - Dosya Gezgini", surec="explorer.exe", tur=50007):
+    return Nesne(ad, tur, surec=surec, pencere=1, baslik=baslik, oge=ad)
+
+
+@pytest.mark.parametrize("ad, baslik, onayli", [
+    ("kurulum.exe", "Belgeler - Dosya Gezgini", True), ("betik.PS1", "Belgeler", True), ("Rapor.pdf.scr", "Belgeler", True), ("kur", "İndirilenler - Dosya Gezgini", True), ("arac.py", "Downloads - File Explorer", True),
+    ("fatura", "İndirilenler - Dosya Gezgini", False), ("fatura.pdf", "İndirilenler ve 2 sekme daha - Dosya Gezgini", False), ("tatil.jpg", "Downloads", False), ("Fotoğraflar", "İndirilenler", False), ("belge.pdf", "İndirilenler", True),
+    ("Google Chrome", "Program Manager", False), ("Faturalar", "Belgeler", False), ("node.js notları.pdf", "Belgeler", False), ("rapor", "Belgeler", False),
+])  # fmt: skip
+def test_program_olabilecek_dosya_onayla_acilir(ayri_dizin, ad, baslik, onayli):
+    ind = ekran.dosyalar.klasorler()["İndirilenler"]
+    (ind / "Fotoğraflar").mkdir()
+    for d in ("kur.exe", "fatura.pdf", "belge.pdf.exe"):  # Windows uzantıları gizliyken adlar son parçasız görünür
+        (ind / d).touch()
+    a, e = kur({(5, 5): dosya_ogesi(ad, baslik)}, odakta=dosya_ogesi(ad, baslik))
+    for ac, olan in ((lambda: e.tikla(5, 5, ad, "cift"), [("sol", 5, 5)] * 2), (lambda: e.tus("enter"), [(13,)])):
+        s = ac()
+        assert "yap" in s if onayli else "hata" not in s
+        assert a.olan == ([] if onayli else olan) and (not onayli or ad in s["ozet"])
+        a.olan.clear()
+    assert e.tikla(5, 5, ad) == {"tiklandi": ad}  # seçmek serbest
+    e.kapat()
+
+
+def test_gezginde_ad_okunamazsa_modelin_sozune_bakilir():
+    a, e = kur({(5, 5): Nesne("", 0, surec="explorer.exe", pencere=1, baslik="Belgeler")})
+    assert "yap" in e.tikla(5, 5, "kurulum.exe dosyası", "cift") and a.olan == [] and "tiklandi" in e.tikla(5, 5, "Faturalar klasörü", "cift")
+    e.kapat()
+
+
+def test_sifre_kutusunda_tuslar():
+    a, e = kur(odakta=Nesne("Parola", KUTU, sifre=True, pencere=1))
+    assert all("Şifreyi" in e.tus(t)["hata"] for t in ("a", "7", "shift+k", "boşluk", "ctrl+v")) and a.olan == []
+    assert all("basildi" in e.tus(t) for t in ("tab", "enter", "sol", "backspace", "ctrl+t", "esc")) and len(a.olan) == 6
+    e.kapat()
+
+
+@pytest.fixture
+def ekranli(ortam):
+    a, e = kur({(7, 7): GONDER})
+    ortam.ekran, ortam.ekran_izni = e, True
+    yield a, e, ortam
+    e.kapat()
+
+
+async def test_onay_beklerken_ekranda_baska_is_yapilmaz(ekranli):
+    a, e, o = ekranli
+    assert "onay_gerekiyor" in await araclar.calistir("tikla", {"x": 7, "y": 7, "hedef": "Gönder"}, o)
+    for ad, g in (("tikla", {"x": 1, "y": 1, "hedef": "Alıcı"}), ("yaz", {"metin": "x"}), ("tus", {"tuslar": "tab"}), ("surukle", {"x": 1, "y": 1, "x2": 5, "y2": 5, "hedef": "x"}), ("kaydir", {"x": 1, "y": 1, "yon": "asagi"}), ("bekle", {"saniye": 0.5})):
+        assert "Onay bekliyor" in (await araclar.calistir(ad, g, o))["hata"]
+    assert a.olan == [] and o.onay.goster()
+    assert "iptal" in await araclar.calistir("onay_iptal", {}, o) and "tiklandi" in await araclar.calistir("tikla", {"x": 1, "y": 1, "hedef": "Alıcı"}, o)
+
+
+async def test_ekran_kapat_yalniz_ekran_onayini_dusurur(ekranli):
+    a, e, o = ekranli
+    await araclar.calistir("tikla", {"x": 7, "y": 7, "hedef": "Gönder"}, o)
+    await araclar.calistir("ekran_kapat", {}, o)
+    assert o.onay.goster() is None and a.olan == []
+    s = await araclar.calistir("onay_ver", {}, o)
+    assert "kapan" in s["hata"] and "durdurdu" not in s["hata"]  # kullanıcı durdurmadı, model kapattı
+    o.onay.iste("eski.pdf silinecek", "Evet, sil", dict, 0)
+    await araclar.calistir("ekran_kapat", {}, o)
+    assert o.onay.goster()
+
+
+async def test_yalniz_ekran_isinin_zaman_asimi_ekrani_birakir(ekranli, monkeypatch):
+    a, e, o = ekranli
+
+    async def yetismedi(*_):
+        raise TimeoutError
+
+    monkeypatch.setattr(araclar, "internette_ara", yetismedi)
+    monkeypatch.setattr(araclar, "ekranda", yetismedi)
+    e.birak = False
+    assert "hata" in await araclar.calistir("internette_ara", {"sorgu": "hava"}, o) and not e.birak  # aynı anda süren ekran işi kesilmesin
+    assert "hata" in await araclar.calistir("tikla", {"x": 1, "y": 1, "hedef": "x"}, o) and e.birak
+
+
+async def test_onaylanan_ekran_isi_ozette_gorunur(ekranli):
+    """Yoksa model yaptığını görmeyip aynı şeyi ikinci kez göndermeye kalkıyor."""
+    a, e, o = ekranli
+
+    async def evet():
+        return "evet"
+
+    o.son_soz = evet
+    for degisir in (False, True):
+        await araclar.calistir("tikla", {"x": 7, "y": 7, "hedef": "Gönder"}, o)
+        if degisir:
+            a.yerler[7, 7] = Nesne("Sil", DUGME, pencere=5)
+        o.tur += 1
+        assert ("hata" in await araclar.calistir("onay_ver", {}, o)) is degisir
+    s = await araclar.calistir("ekran_kapat", {}, o)
+    assert s["yapilan"] == ["tikla: Gönder"] and len(s["olmayan"]) == 1 and "değişti" in s["olmayan"][0]
+
+
+@pytest.mark.parametrize("surec, baslat", [("searchhost.exe", True), ("startmenuexperiencehost.exe", True), ("explorer.exe", False)])
+async def test_baslat_onayi_sozle_istenir(ekranli, surec, baslat):
+    """Penceredeki düğmeye tıklamak Başlat'ı kapatır."""
+    a, e, o = ekranli
+    a.odakta = Nesne("Arama kutusu", KUTU, surec=surec, pencere=1, baslik="Ara", deger="hesap makinesi")
+    s = await araclar.calistir("tus", {"tuslar": "enter"}, o)
+    assert "“hesap makinesi”" in s["onay_gerekiyor"] and "onay_ver" in s["not"]
+    assert all((x in s[k]) is baslat for x, k in (("sözle", "onay_gerekiyor"), ("telefondan", "onay_gerekiyor"), ("telefondan", "not"), ("uygulama_ac", "not")))
+
+
+async def test_onaylanan_is_olay_dongusunu_tutmaz(ekranli):
+    a, e, o = ekranli
+    await araclar.calistir("tikla", {"x": 7, "y": 7, "hedef": "Gönder"}, o)
+    a.one = lambda h: time.sleep(0.5)
+
+    async def evet():
+        return "evet"
+
+    o.tur, o.son_soz, atim = 1, evet, 0
+    is_ = asyncio.create_task(araclar.calistir("onay_ver", {}, o))
+    while not is_.done():
+        await asyncio.sleep(0.01)
+        atim += 1
+    assert is_.result() == {"tiklandi": "Gönder"} and atim > 15 and a.olan == [("sol", 7, 7)]
+
+
+@pytest.mark.parametrize("tuslu", [False, True])
+def test_suresi_dolan_onay_sonradan_basmaz(monkeypatch, tuslu):
+    monkeypatch.setattr(ekran, "ONAY_SN", 0.2)
+    a, e = kur({(7, 7): GONDER}, odakta=GONDER)
+    sure = [0.0]
+    a.odak = a.nesne = lambda *_: time.sleep(sure[0]) or GONDER
+    s = e.tus("enter") if tuslu else e.tikla(7, 7, "Gönder")
+    sure[0] = 0.6  # donmuş pencere
+    assert "hata" in s["yap"]()
+    e.havuz.submit(int).result(3)
+    assert a.olan == ["öne 1"]
+    sure[0] = 0.0
+    s, _ = e.tus("enter") if tuslu else e.tikla(7, 7, "Gönder"), a.olan.clear()
+    e.havuz.submit(time.sleep, 0.6)  # sıra gelmeden süresi doldu
+    assert "hata" in s["yap"]()
+    e.havuz.submit(int).result(3)
+    assert a.olan == []
+    e.kapat()
+
+
+def test_yazarken_pencere_degisirse_durur():
+    a, e = kur(odakta=Nesne("Not", KUTU, pencere=1))
+    a.her_adimda = lambda: len(a.olan) == 3 and setattr(a, "onde_", 5)
+    s = e.yaz("abcdefghijklmnopqrstuvwxyz")
+    assert a.olan == ["abcdef", "ghijkl", "mnopqr"] and "26 karakterin 18" in s["yapilmadi"] and "mnopqr”" in s["yapilmadi"]
+    e.kapat()
+
+
+@pytest.mark.parametrize("dokun", [lambda a: setattr(a, "yer", (400, 400)), lambda a: a.basili_.add(0x41)])
+def test_yazarken_kullanici_dokunursa_durur(dokun):
+    a, e = kur(odakta=Nesne("Not", KUTU, pencere=1))
+    a.basili_ = {0xFF}  # en baştan basılı görünen, kullanıcının yeni dokunuşu değildir
+    a.her_adimda = lambda: len(a.olan) == 3 and dokun(a)
+    s = e.yaz("abcdef\nghijklmnop")
+    assert a.olan == ["abcdef", (0x10, 13), "ghijkl"] and "17 karakterin 13" in s["yapilmadi"]
+    assert time.monotonic() - e.son_el < 1
+    e.kapat()
+
+
+def test_baslatta_yazinca_acilan_arama_penceresi_yazmayi_kesmez():
+    a, e = kur(odakta=Nesne("Arama kutusu", KUTU, surec="startmenuexperiencehost.exe", pencere=1))
+    a.her_adimda = lambda: setattr(a, "odakta", Nesne("Arama kutusu", KUTU, surec="searchhost.exe", pencere=2))
+    assert e.yaz("hesap makinesi")["yazildi"] and a.olan == ["hesap ", "makine", "si"]
+    a.her_adimda = lambda: setattr(a, "odakta", Nesne("Adres", KUTU, surec="explorer.exe", pencere=3))
+    a.olan.clear()
+    assert "yapilmadi" in e.yaz("hesap makinesi") and a.olan == ["hesap "]
+    e.kapat()
+
+
+async def test_dur_sozu_ekran_kapaliyken_de_onayi_dusurur(ac, http):  # noqa: F811
+    yapilan = []
+    g = SahteGemini(lambda o, n: o.ver(*{1: (duyulan("Eski dosyayı sil."), soylenen("Silinsin mi?"), icerik(**BITTI)), 2: (duyulan("Dur!"),), 3: (icerik(**BITTI), duyulan("Evet."), arac("onay_ver", "1"))}.get(n, ())))
+    adres = await ac(g)
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await oku(ws, "bitti")
+        ac.son["onay"].iste("eski.pdf silinecek", "Evet, sil", lambda: yapilan.append(1) or {}, 0)
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: ac.son["onay"].goster() is None)
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: g.arac_yanitlari)
+    assert "durdurdu" in g.arac_yanitlari[0].response["hata"] and "dosya_sil" not in g.arac_yanitlari[0].response["hata"] and yapilan == []
+
+
+@pytest.mark.parametrize("acik", [True, False])
+async def test_iki_esc_onayi_dusurur(ac, http, izinli, acik):  # noqa: F811
+    a, yapilan = SahteAygit(), []
+    e = Ekran(a)
+    adres = await ac(SahteGemini(), ekran=e)
+    sunucu.esc_ile_durunca(ac.son, asyncio.get_running_loop())
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await oku(ws, "hazir")
+        if acik:
+            e.ac()
+        ac.son["onay"].iste("eski.pdf silinecek", "Evet, sil", lambda: yapilan.append(1) or {}, 0)
+        for basili in (True, False):
+            a.esc = basili
+            await asyncio.sleep(0.12)
+        assert ac.son["onay"].goster()  # tek Esc başka bir pencere için olabilir
+        a.esc = True
+        await bekle_ki(lambda: ac.son["onay"].goster() is None)
+        a.esc = False
+        await asyncio.sleep(0.1)
+    assert yapilan == []
+
+
+async def test_dur_ekran_onayini_dusurur(ac, http, izinli):  # noqa: F811
+    a = SahteAygit({(7, 7): GONDER})
+    e = Ekran(a)
+    g = SahteGemini(lambda o, n: o.ver(*{1: (duyulan("Mesajı gönder."), arac("ekran_ac", "1")), 2: (icerik(**BITTI), duyulan("Dur!"))}.get(n, ())))
+    g.kare_sonrasi = lambda o, n: n == 1 and o.ver(arac("tikla", "2", x=7, y=7, hedef="Gönder"))
+    adres = await ac(g, ekran=e)
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: ac.son["onay"].goster())
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: ac.son["onay"].goster() is None and not e.acik)
+    assert a.olan == []
+
+
+async def test_dugmeyle_onaylanirken_ekran_kapanmaz(ac, http, izinli):  # noqa: F811
+    """Modelin sorusu bitince kurulan kapatma sayacı, onaylanan iş sürerken dolabiliyor."""
+    a = SahteAygit({(7, 7): GONDER})
+    e = Ekran(a)
+    adres = await ac(SahteGemini(), ekran=e)
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await oku(ws, "hazir")
+        e.ac()
+        kopru, s = ac.son["durum"]["kopru"], e.tikla(7, 7, "Gönder")
+        ac.son["onay"].iste(s["ozet"], s["dugme"], lambda: asyncio.to_thread(s["yap"]), 0, ekran=True)
+        an = kopru.ekran_an
+        is_ = asyncio.create_task(sunucu.onay_karari(ac.son, ac.son["onay"].goster()["no"], True))
+        await asyncio.sleep(0.05)
+        kopru.ekran_bitti_mi(an)
+        assert await is_ == {"tiklandi": "Gönder"} and a.olan == ["öne 1", ("sol", 7, 7)]
+        await bekle_ki(lambda: e.acik)
+
+
+async def test_onay_beklerken_bekle_yeni_tur_acmaz(ac, http, izinli):  # noqa: F811
+    """Her yeni görüntü bir tur sayılıyor: üçü geçince kullanıcının "evet"i geçersiz kalıyordu."""
+    e, oturum = Ekran(SahteAygit({(7, 7): GONDER})), []
+    g = SahteGemini(lambda o, n: n == 1 and (oturum.append(o) or o.ver(duyulan("Mesajı gönder."), arac("ekran_ac", "1"))))
+    g.kare_sonrasi = lambda o, n: n == 1 and o.ver(arac("tikla", "2", x=7, y=7, hedef="Gönder"))
+    adres = await ac(g, ekran=e)
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: len(g.arac_yanitlari) == 2)
+        oturum[0].ver(arac("bekle", "3", saniye=0.5))
+        await bekle_ki(lambda: len(g.arac_yanitlari) == 3)
+        await asyncio.sleep(0.8)
+        assert "Onay bekliyor" in g.arac_yanitlari[2].response["hata"] and len(g.kareler) == 1 and ac.son["onay"].goster()
+
+
+async def test_ekran_isi_surerken_soylenen_tercih_onaysiz_kaydedilir(ac, http, izinli):  # noqa: F811
+    """Sıradaki görüntü kullanıcının sözüne eklenir: sözünden sonra gelmiş dış metin sayılmaz."""
+    oturum = []
+
+    def kare(o, n):
+        if n == 1:
+            oturum.append(o)
+            o.ver(arac("tikla", "2", x=100, y=50, hedef="Dosya"))
+            asyncio.get_running_loop().call_later(0.2, o.ver, icerik(**BITTI), duyulan("Bundan sonra kısa konuş."))
+
+    g = SahteGemini(lambda o, n: n == 1 and o.ver(duyulan("Dosyayı aç."), arac("ekran_ac", "1")))
+    g.kare_sonrasi = kare
+    adres = await ac(g, ekran=Ekran(SahteAygit()))
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: any(k[0] == "video" for k in g.kareler))
+        oturum[0].ver(arac("tercih_ogren", "3", kural="Kısa konuş"))
+        await bekle_ki(lambda: len(g.arac_yanitlari) == 3)
+    assert "kaydedildi" in g.arac_yanitlari[2].response
+
+
+async def test_ekran_kendiliginden_kapaninca_yalniz_ekran_onayi_duser(ac, http, izinli):  # noqa: F811
+    e = Ekran(SahteAygit())
+    await ac(SahteGemini(), ekran=e)
+    e.ac()
+    o = ac.son["onay"]
+    o.iste("“Gönder” düğmesine basılacak.", "Evet, bas", dict, 0, ekran=True)
+    await asyncio.sleep(1.2)
+    assert o.goster()
+    e.kapat("Bilgisayar kilitlendiği için ekran kapandı.")
+    await bekle_ki(lambda: o.goster() is None)
+    assert "Ekran kapandı" in o.sozle("evet", 1)["hata"]
+    o.iste("eski.pdf silinecek", "Evet, sil", dict, 0)
+    await asyncio.sleep(1.2)
+    assert o.goster()
+
+
+async def test_onaylanan_is_araya_soz_girince_birakilmaz(ac, http, izinli):  # noqa: F811
+    a, oturum = SahteAygit({(7, 7): GONDER}), []
+    e, a.one = Ekran(a), lambda h: time.sleep(0.5)
+    g = SahteGemini(lambda o, n: n == 1 and (oturum.append(o) or o.ver(duyulan("Mesajı gönder."), arac("ekran_ac", "1"))))
+    g.kare_sonrasi = lambda o, n: n == 1 and o.ver(arac("tikla", "2", x=7, y=7, hedef="Gönder"))
+    adres = await ac(g, ekran=e)
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: len(g.arac_yanitlari) == 2)
+        o, onay_ = oturum[0], ac.son["onay"]
+        o.ver(soylenen("Göndereyim mi?"), icerik(**BITTI), duyulan("Evet."))
+        await bekle_ki(lambda: ac.son["durum"]["kopru"].sen == "Evet.")
+        o.ver(arac("onay_ver", "3"))
+        await bekle_ki(lambda: onay_.goster() is None)
+        o.ver(types.LiveServerMessage(tool_call_cancellation=types.LiveServerToolCallCancellation(ids=["3"])), icerik(interrupted=True), duyulan("Hadi."), soylenen("Hemen efendim."), icerik(**BITTI))
+        await bekle_ki(lambda: any("tiklandi" in k[2] for k in g.kareler))
+        assert a.olan == [("sol", 7, 7)] and [y.id for y in g.arac_yanitlari] == ["1", "2"]  # vazgeçilen çağrıya yanıt verilmez
+        o.ver(duyulan("Gönderdin mi?"), arac("onay_ver", "4"))
+        await bekle_ki(lambda: len(g.arac_yanitlari) == 3)
+        assert "zaten" in g.arac_yanitlari[2].response["not"] and a.olan == [("sol", 7, 7)]
+
+
+def soylenenler(g):
+    return [k[2] for k in g.kareler if "Sonuç" in k[2]] + [m for _, turlar in g.dugmeler for _, m in turlar if "Sonuç" in m]
+
+
+@pytest.mark.parametrize("olan", ["söz", "ekran", "görüntü", "yok"])
+async def test_karar_modele_bir_kez_ulasir(ac, http, izinli, monkeypatch, olan):  # noqa: F811
+    """Karar, ekranın görüntüsüyle gönderilmek için beklerken araya bir şey girer."""
+    a, oturum = SahteAygit(), []
+    e, g = Ekran(a), SahteGemini(lambda o, n: n == 1 and oturum.append(o))
+    adres = await ac(g, ekran=e)
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: oturum)
+        e.ac()
+        ac.son["onay"].iste("Gönderilecek", "Gönder", lambda: {"tiklandi": "Gönder"}, 0, ekran=True)
+        if olan == "görüntü":
+            monkeypatch.setattr(a, "goruntu", lambda kalite=80: 1 / 0)
+        is_ = asyncio.create_task(http.post(adres + "/onay", json={"no": 1, "kabul": True}, headers={"Origin": adres}))
+        await bekle_ki(lambda: ac.son["onay"].goster() is None)
+        await asyncio.sleep(0.1)
+        if olan == "söz":
+            oturum[0].ver(duyulan("Bir de"))
+            await asyncio.sleep(1)
+            assert soylenenler(g) == []  # sözü kesilmez
+            oturum[0].ver(soylenen("Tabii."), icerik(**BITTI))
+        elif olan == "ekran":
+            e.kapat()
+        assert (await asyncio.wait_for(is_, 5)).status == 200
+        await bekle_ki(lambda: soylenenler(g))
+        await asyncio.sleep(0.5)
+    assert len(soylenenler(g)) == 1 and "tiklandi" in soylenenler(g)[0]
+
+
+async def test_karar_soylenirken_baglanti_koparsa_yenisinde_soylenir(ac, http, izinli, monkeypatch):  # noqa: F811
+    oturum, kopan, asil = [], [], sunucu.Kopru.kare_ver
+
+    async def kare_ver(self, o, metin, soz_no=None):
+        if metin and "Sonuç" in metin and not kopan:
+            kopan.append(1)
+            o.ver(RuntimeError("koptu"))
+        return await asil(self, o, metin, soz_no)
+
+    async def gonder_():
+        await asyncio.sleep(0.2)
+        return {"tiklandi": "Gönder"}
+
+    monkeypatch.setattr(sunucu.Kopru, "kare_ver", kare_ver)
+    e, g = Ekran(SahteAygit()), SahteGemini(lambda o, n: o.no == 1 and n == 1 and oturum.append(o))
+    adres = await ac(g, ekran=e)
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: oturum)
+        e.ac()
+        ac.son["onay"].iste("Gönderilecek", "Gönder", gonder_, -1, ekran=True)
+        oturum[0].ver(duyulan("Evet."), arac("onay_ver", "1"))
+        await bekle_ki(lambda: ac.son["onay"].suruyor)
+        oturum[0].ver(types.LiveServerMessage(tool_call_cancellation=types.LiveServerToolCallCancellation(ids=["1"])), icerik(interrupted=True), duyulan("Hadi."), soylenen("Hemen."), icerik(**BITTI))
+        await bekle_ki(lambda: kopan and len(g.ayarlar) == 2 and soylenenler(g))
+        await asyncio.sleep(0.5)
+    assert len(soylenenler(g)) == 1
+
+
+# -- izin kapatma kaydedilemezse
+
+
+@pytest.fixture
+def yazilamaz(monkeypatch):
+    def yaz(*a, **k):
+        raise PermissionError("dosya kullanımda")
+
+    return lambda: monkeypatch.setattr(sunucu.kayit, "yaz", yaz)
+
+
+async def test_izin_kaydedilemese_de_ekran_kapanir(ac, http, izinli, yazilamaz):  # noqa: F811
+    e = Ekran(SahteAygit())
+    adres = await ac(SahteGemini(), ekran=e)
+    e.ac()
+    yazilamaz()
+    async with http.post(adres + "/ayar", json={"ekran": "kapali"}, headers={"Origin": adres}) as r:
+        s = await r.json(content_type=None) if r.status == 400 else {}
+    assert not e.acik and "kaydedilemedi" in s.get("hata", "") and s["ayar"]["ekran"] == "acik"
+
+
+@pytest.mark.parametrize("ayar", ["ekran", "ogrenme"])
+async def test_kaydedilemeyen_izin_sayfada_kapali_gorunmez(ac, sayfa, ayri_dizin, izinli, yazilamaz, ayar):  # noqa: F811
+    ayri_dizin[sunucu.KASA] = "x"
+    await sayfa.goto(await ac(SahteGemini(), ekran=Ekran(SahteAygit())))
+    yazilamaz()
+    if ayar == "ogrenme":
+        await sayfa.click("#hafizaac")
+    await expect(sayfa.locator(f"#{ayar}")).to_be_checked()
+    await sayfa.click(f"#{ayar}")
+    await expect(sayfa.locator("#konusma")).to_contain_text("kaydedilemedi")
+    await expect(sayfa.locator(f"#{ayar}")).to_be_checked()
+    assert sunucu.ayar_oku()[ayar] == "acik"

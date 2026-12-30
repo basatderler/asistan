@@ -1,3 +1,4 @@
+import asyncio
 import json
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import bilgisayar
 import hatirlatici
 import pytest
 from hatirlatici import Hatirlaticilar, sonraki, soyle, tekrar_soyle, zaman_bul
+from onay import bitince
 
 LISTE = [(a, f"id-{a}") for a in ("Hesap Makinesi", "Not Defteri", "Google Chrome", "Git Bash", "Git CMD", "Git GUI", "Ayarlar", "Saat", "Python 3.13 (64-bit)", "Python 3.13 Module Docs (64-bit)", "Görev Yöneticisi")]
 
@@ -101,7 +103,23 @@ async def test_butun_pencereler_onayla_kapanir_asistaninki_kalir(monkeypatch, or
         assert "asistan_penceresi" in (await araclar.calistir("pencere_kapat", g, ortam))["hata"]
     s = await araclar.calistir("pencere_kapat", {"hepsi": True}, ortam)
     assert "6 pencerenin hepsi" in s["onay_gerekiyor"] and m.kapanan == []
-    assert ortam.onay.dugmeyle(ortam.onay.goster()["no"], True) and m.kapanan == [2, 3, 4, 5, 6, 7]
+    assert await bitince(ortam.onay.dugmeyle(ortam.onay.goster()["no"], True)) and m.kapanan == [2, 3, 4, 5, 6, 7]
+
+
+async def test_hepsini_kapat_olay_dongusunu_tutmaz(monkeypatch, ortam):
+    ortam.onceki_soz, atim = "Kapat.", 0
+    m = Masa(monkeypatch, *PENCERELER)
+    monkeypatch.setattr(bilgisayar, "_kapat", lambda secilen, sure=0: time.sleep(0.4) or m.kapat(secilen))
+    await araclar.calistir("pencere_kapat", {"hepsi": True}, ortam)
+
+    async def onayla():
+        return await bitince(ortam.onay.dugmeyle(1, True))
+
+    is_ = asyncio.create_task(onayla())
+    while not is_.done():
+        await asyncio.sleep(0.01)
+        atim += 1
+    assert len(is_.result()["kapandi"]) == 6 and atim > 10
 
 
 @pytest.mark.parametrize("soz, onceki, g, kapanir", [

@@ -164,10 +164,11 @@ class _Tuval(_Yuzey):
 class _Balon(_Yuzey):
     """Adanın altındaki konuşma baloncuğu: duyduğu söz, cevap ve o sırada yaptığı iş."""
 
-    EN, SATIR, PAY, UST, KUYRUK = 400, 7, 15, 10, 7  # mantıksal piksel; SATIR: cevabın görünen en çok satırı
+    EN, BOY, SATIR, PAY, UST, KUYRUK = 400, 300, 7, 15, 10, 7  # mantıksal piksel; SATIR: cevabın görünen en çok satırı
+    ONAY_SATIR = 3  # onay beklenirken cevaba bu kadar yer kalır
 
     def __init__(self, u, g, p, olcek: float) -> None:
-        super().__init__(u, g, p, round(self.EN * olcek), round(230 * olcek))
+        super().__init__(u, g, p, round(self.EN * olcek), round(self.BOY * olcek))
         self.olcek, self.satirlar = olcek, []
         self.aile, self.kucuk, self.buyuk, self.cok, self.tek = (ctypes.c_void_p() for _ in range(5))
         p.GdipSetTextRenderingHint(self.cs, 4)
@@ -185,14 +186,16 @@ class _Balon(_Yuzey):
         self.p.GdipMeasureString(self.cs, ctypes.c_wchar_p(metin), -1, yazi, ctypes.byref(_Dik(0, 0, ic, 1e5)), bicim, ctypes.byref(sonuc), None, None)
         return sonuc.en, sonuc.boy
 
-    def yerlestir(self, sen: str, cevap: str, is_: str) -> tuple[float, float]:
-        """Yazıların yerini hesaplar, baloncuğun olması gereken boyunu verir."""
+    def yerlestir(self, sen: str, cevap: str, is_: str, onay: str = "") -> tuple[float, float]:
+        """Yazıların yerini hesaplar, baloncuğun olması gereken boyunu verir. `onay`: neyin onaylanacağı, cevabın altında başından itibaren görünür."""
         k, y, genis, self.satirlar = self.olcek, 0.0, 0.0, []
-        for metin, yazi, renk, bicim in ((sen, self.kucuk, 0xFF9AA4AB, self.tek), (cevap, self.buyuk, 0xFFF2F4F5, self.cok), (is_, self.kucuk, 0xFF2DD4BF, self.tek)):
+        onay = f"Onay bekliyor: {onay if len(onay) <= 340 else onay[:339] + '…'}" if onay else ""
+        for metin, yazi, renk, bicim in ((sen, self.kucuk, 0xFF9AA4AB, self.tek), (cevap, self.buyuk, 0xFFF2F4F5, self.cok), (is_, self.kucuk, 0xFF2DD4BF, self.tek), (onay, self.kucuk, 0xFFFBBF24, self.cok)):
             if not metin:
                 continue
             en, boy = self._olc(metin, yazi, bicim)
-            tasan = max(0, math.ceil((boy - (self.SATIR + 0.5) * self.satir) / self.satir)) * self.satir  # uzun cevabın sonu görünür
+            satir = self.ONAY_SATIR if onay else self.SATIR
+            tasan = max(0, math.ceil((boy - (satir + 0.5) * self.satir) / self.satir)) * self.satir if yazi is self.buyuk else 0.0  # uzun cevabın sonu görünür
             y += 3 * k if self.satirlar else 0
             self.satirlar.append((metin, yazi, renk, bicim, y, boy - tasan, tasan))
             y, genis = y + boy - tasan, max(genis, en)
@@ -253,6 +256,7 @@ def yer(ada: tuple[int, int, int, int] | None, olcek: float) -> tuple[int, int, 
 
 class AdaYok:
     tut = False  # onay beklenirken baloncuk kaybolmasın
+    onay = ""  # neyin onaylanacağı: modelin sözü bunun yerini almaz
     ekranda: Callable[[], bool] = staticmethod(lambda: False)  # model şu an ekranı kullanıyor mu
 
     def durum(self, ad: str) -> None: ...
@@ -261,13 +265,15 @@ class AdaYok:
 
     def olay(self, o: dict) -> None: ...
 
+    def onay_bekle(self, ozet: str) -> None: ...
+
 
 class Ada(AdaYok):
     def __init__(self, tiklaninca: Callable[[], None] = lambda: None) -> None:
         self.tiklaninca = tiklaninca
         self.ad = "kapali"
         self.hedef = 0.0
-        self.sen = self.cevap = self.is_yazi = ""
+        self.sen = self.cevap = self.is_yazi = self.son_onay = ""
         self.yeni = True  # sıradaki yazı yeni bir konuşma turunun
         self.bitis = 0.0  # baloncuk bu ana kadar görünür
         self.is_: threading.Thread | None = None
@@ -307,8 +313,15 @@ class Ada(AdaYok):
             self.is_yazi = ""
         self._canlandir()
 
+    def onay_bekle(self, ozet: str) -> None:
+        """Bekleyen onayın özeti, yoksa boş. Aynısı yeniden söylenirse kullanıcının kapattığı baloncuk geri gelmez."""
+        if ozet != self.son_onay:
+            self.son_onay = self.onay = ozet
+            self.tut = bool(ozet)
+            self._canlandir()
+
     def _balonlu(self) -> bool:
-        return time.monotonic() < self.bitis and bool((self.sen + self.cevap + self.is_yazi).strip())
+        return bool(self.onay) or time.monotonic() < self.bitis and bool((self.sen + self.cevap + self.is_yazi).strip())
 
     def _gerek(self) -> bool:
         return self.ad != "kapali" or self._balonlu()
@@ -365,7 +378,7 @@ class Ada(AdaYok):
                         if ileti.message == 0:
                             son = once + KARE
                         elif ileti.hWnd == balon and ileti.message in (0x0202, 0x0205):  # sol, sağ düğme bırakıldı
-                            self.bitis, self.sen, self.cevap, self.is_yazi, self.yeni, son = 0.0, "", "", "", True, 0.0
+                            self.bitis, self.sen, self.cevap, self.is_yazi, self.onay, self.yeni, son = 0.0, "", "", "", "", True, 0.0
                             if ileti.message == 0x0202:
                                 threading.Thread(target=self.tiklaninca, daemon=True).start()
                         else:
@@ -421,7 +434,7 @@ class Ada(AdaYok):
                         if yazi:
                             yazi.kapat()
                         yazi, b_metin = _Balon(u, g, p, olcek), None
-                    if balonlu and b_metin != (metin := (self.sen.strip(), self.cevap.strip(), self.is_yazi)):
+                    if balonlu and b_metin != (metin := (self.sen.strip(), self.cevap.strip(), self.is_yazi, self.onay)):
                         b_hedef, b_metin, b_son = yazi.yerlestir(*metin), metin, None
                         if not b_gorunur:
                             b_en, b_boy = b_hedef

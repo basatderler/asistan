@@ -173,3 +173,39 @@ def test_baloncuk_ekran_kullanilirken_tiklamayi_gecirir():
         assert olana_kadar(lambda: durum() == (True, 0))
     finally:
         a.tut, a.bitis, a.cevap = False, 0.0, ""
+
+
+async def test_onayin_ozeti_baloncukta_kalir(ac, monkeypatch):
+    monkeypatch.setattr(ada.Ada, "_canlandir", lambda self: None)
+    a = ada.Ada()
+    await ac(SahteGemini(), ada=a)
+    o = ac.son["onay"]
+    o.iste("“Gönder” düğmesine basılacak (Posta).", "Evet, bas", dict, 1)
+    assert a.tut and a._balonlu()  # henüz hiçbir şey söylenmemiş olsa da görünür
+    for olay in ({"tur": "asistan", "metin": "Bir şey yapayım mı?"}, {"tur": "bitti"}, {"tur": "sen", "metin": "Ne?"}, {"tur": "asistan", "metin": "Önemli değil."}):
+        a.olay(olay)
+        assert a.onay == "“Gönder” düğmesine basılacak (Posta)."  # modelin sözü özetin yerini almaz
+    a.onay = ""  # kullanıcı baloncuğu kapattı
+    ac.son["yay"]()
+    assert a.onay == ""  # başka bir haber yüzünden geri gelmez
+    o.iste("eski.pdf silinecek", "Evet, sil", dict, 1)
+    assert a.onay == "eski.pdf silinecek"
+    o.iptal()
+    assert a.onay == "" and not a.tut
+
+
+def test_onay_ozeti_baloncuga_sigar():
+    u, g, p = ada._kitapliklar()
+    jeton = ctypes.c_void_p()
+    p.GdiplusStartup(ctypes.byref(jeton), ctypes.byref(ada._Baslat(1)), None)
+    try:
+        for olcek in (1.0, 1.25, 2.0):
+            b = ada._Balon(u, g, p, olcek)
+            onaysiz, onayli = b.yerlestir("Sil", "Silinsin mi?", "Bakıyorum…"), b.yerlestir("Sil", "Silinsin mi?", "Bakıyorum…", "eski.pdf silinecek")
+            assert onayli[1] > onaysiz[1] and "eski.pdf silinecek" in b.satirlar[-1][0]
+            cok = b.yerlestir("Selam " * 40, "Şöyle böyle. " * 90, "Bakıyorum…", "Hafızama yazılacak: " + "uzun söz " * 60)
+            assert cok[1] <= b.boy and b.satirlar[-1][-1] == 0  # özetin başı hep görünür
+            b.ciz(*cok)
+            b.kapat()
+    finally:
+        p.GdiplusShutdown(jeton)

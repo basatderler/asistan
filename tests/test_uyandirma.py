@@ -201,3 +201,19 @@ def test_dur_yerelde_taninir_baska_komutta_durmaz():
 def test_bekleme_ayari_bozuk_kayitta_kapali_kalir():
     (sunucu.DIZIN / "ayar.json").write_text(json.dumps({"uyandirma": True}), encoding="utf-8")
     assert sunucu.ayar_oku()["uyandirma"] == "kapali"
+
+
+async def test_yeni_sekme_suren_konusmayi_kesmez(ac, http):  # noqa: F811
+    adres = await ac(SahteGemini(), uyandirici=SahteKulak)
+    async with http.ws_connect(adres + "/ses?bekle=1", origin=adres, autoclose=False) as eski:
+        await oku(eski, "bekliyor")
+        await eski.send_json({"tur": "uyan"})
+        await oku(eski, "hazir")
+        async with http.ws_connect(adres + "/ses?bekle=1", origin=adres, autoclose=False) as yeni:
+            assert (m := await yeni.receive()).type is WSMsgType.CLOSE and m.data != sunucu.BASKA_PENCERE  # sonra yeniden dener
+        await eski.send_json({"tur": "bekleme", "acik": True})
+        await eski.send_json({"tur": "uyu"})
+        await oku(eski, "bekliyor")
+        async with http.ws_connect(adres + "/ses?bekle=1", origin=adres) as yeni:  # konuşma bitti: son açılan dinler
+            await oku(yeni, "bekliyor")
+            assert (await eski.receive()).data == sunucu.BASKA_PENCERE
