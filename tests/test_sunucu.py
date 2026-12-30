@@ -184,7 +184,7 @@ async def test_ayar_yeni_oturuma_yansir(ac, http):
     # Yazıya dökme de Türkçe dinlemeli: dil verilmeyince "PowerShell'i aç" İspanyolca sanılıyordu
     assert o.input_audio_transcription.language_codes == ["tr-TR"] and {"Asistan", "PowerShell"} <= set(o.input_audio_transcription.custom_vocabulary)
     (sunucu.DIZIN / "ayar.json").write_text("bozuk", encoding="utf-8")
-    assert sunucu.ayar_oku() == sunucu.VARSAYILAN
+    assert sunucu.ayar_oku() == {**sunucu.VARSAYILAN, "ogrenme": "kapali"}  # izinler kendiliğinden açılmaz
 
 
 async def test_son_pencere_kapaninca_fark_edilir(ac, http, monkeypatch):

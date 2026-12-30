@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-import json
+import contextlib
 import re
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
+import kayit
 from bilgisayar import sade
 
 EN_COK = 100
 TURLER = ("bilgi", "kural", "oneri")  # hakkında bildikleri, işleri nasıl istediği, fark edilip henüz onaylanmamış alışkanlık
+GIZLI = "***"  # günlükte gizli bilginin yerine yazılan
 SUNUM = 3  # bir öneri en çok bu kadar konuşmada sorulur, sonra yalnızca pencerede durur
 
 
@@ -25,24 +27,14 @@ def numara_gizli_mi(bilgi: str) -> bool:
     return any(len(s) >= 13 or (len(s) == 11 and s[0] != "0") for s in sayilar)
 
 
-class Hafiza:
+class Hafiza(kayit.Liste):
     def __init__(self, yol: Path, degisti: Callable[[], None] = lambda: None) -> None:
-        self.yol, self.degisti = yol, degisti
+        super().__init__(yol, degisti)
         self.oneri_istenmedi: Callable[[], None] = lambda: None  # aynı konuşmalardan yeniden önerilmesin
-        try:
-            self.liste: list[dict] = [
-                {"no": int(h["no"]), "bilgi": str(h["bilgi"]), "tarih": str(h["tarih"]), "tur": h["tur"] if h.get("tur") in TURLER else "bilgi", **({"sunum": int(h["sunum"])} if "sunum" in h else {})}
-                for h in json.loads(yol.read_text(encoding="utf-8"))
-            ]
-        except (OSError, ValueError, KeyError, TypeError):
-            self.liste = []
+        self.gunluk: Path | None = None  # konuşma günlüğü: her şey unutulunca o da silinir
 
-    def _kaydet(self) -> None:
-        self.yol.parent.mkdir(parents=True, exist_ok=True)
-        gecici = self.yol.with_suffix(".yeni")
-        gecici.write_text(json.dumps(self.liste, ensure_ascii=False, indent=2), encoding="utf-8")
-        gecici.replace(self.yol)
-        self.degisti()
+    def duzelt(self, k: dict) -> dict:
+        return {"no": int(k["no"]), "bilgi": str(k["bilgi"]), "tarih": str(k.get("tarih", "")), "tur": k["tur"] if k.get("tur") in TURLER else "bilgi", **({"sunum": int(k["sunum"])} if "sunum" in k else {})}
 
     def olan(self, tur: str) -> list[dict]:
         return [h for h in self.liste if h["tur"] == tur]
@@ -59,13 +51,13 @@ class Hafiza:
             yerine = ayni["no"]
         # Onaylanan öneri kural olur. Bir bilginin üstüne kural, kuralın üstüne bilgi yazılmaz
         if eski := next((h for h in self.liste if h["no"] == yerine and (h["tur"] in (tur, "oneri") or h is ayni)), None):
-            eski.pop("sunum", None)
-            eski.update(bilgi=bilgi, tarih=f"{datetime.now():%d.%m.%Y}", tur=tur)
+            no = eski["no"]
         elif len(self.liste) >= EN_COK:
             return {"hata": "Hafıza dolu. Pencereden eskileri silmesini söyle."}
         else:
-            self.liste.append({"no": max((h["no"] for h in self.liste), default=0) + 1, "bilgi": bilgi, "tarih": f"{datetime.now():%d.%m.%Y}", "tur": tur})
-        self._kaydet()
+            no = max((h["no"] for h in self.liste), default=0) + 1
+        k = {"no": no, "bilgi": bilgi, "tarih": f"{datetime.now():%d.%m.%Y}", "tur": tur}
+        self._kaydet([k if h is eski else h for h in self.liste] if eski else [*self.liste, k])
         return {"kaydedildi": bilgi}
 
     def kabul(self, no: int | None) -> dict:
@@ -80,21 +72,25 @@ class Hafiza:
     def soruldu(self) -> None:
         """Bir konuşma bitti: sorulacak öneri o konuşmada modelin önündeydi."""
         if h := self.sorulacak():
-            h["sunum"] = h.get("sunum", 0) + 1
-            self._kaydet()
+            with contextlib.suppress(OSError):  # sayılamadıysa bir kez daha sorulur
+                self._kaydet([{**x, "sunum": x.get("sunum", 0) + 1} if x is h else x for x in self.liste])
 
     def sil(self, no: int | None) -> dict:
         silinen = next((h for h in self.liste if h["no"] == no), None)
         if not silinen:
             return {"hata": "Böyle bir bilgi kayıtlı değil."}
-        self.liste = [h for h in self.liste if h["no"] != no]
-        self._kaydet()
+        self._kaydet([h for h in self.liste if h["no"] != no])
         if silinen["tur"] == "oneri":
             self.oneri_istenmedi()
         return {"unutuldu": silinen["bilgi"]}
 
     def hepsini_sil(self) -> dict:
-        adet, self.liste = len(self.liste), []
-        self._kaydet()
+        adet = len(self.liste)
+        self._kaydet([])
         self.oneri_istenmedi()
-        return {"unutuldu": f"{adet} bilginin hepsi"}
+        try:
+            for y in (*kayit.yedekler(self.yol), *((kayit.gecici(self.gunluk), self.gunluk) if self.gunluk else ())):
+                kayit.dene(lambda y=y: y.unlink(missing_ok=True))
+        except OSError:
+            return {"unutuldu": f"{adet} bilginin hepsi, ama eski konuşmaların günlüğü şu an silinemedi", "not": "Kullanıcıya bunu söyle, biraz sonra yeniden istesin."}
+        return {"unutuldu": f"{adet} bilginin hepsi ve eski konuşmalar"}

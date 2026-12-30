@@ -21,22 +21,25 @@ import threading
 import time
 import urllib.request
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
+from functools import partial
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import araclar
 import bilgisayar
+import kayit
 import keyring
 import telefon
 import uyandirma
 from ada import Ada, AdaYok
 from aiohttp import WSMsgType, web
-from aliskanlik import Aliskanlik
+from aliskanlik import GUN, Aliskanlik
 from google import genai
 from dosyalar import Dosyalar
 from ekran import Ekran, EkranYok, Windows
 from google.genai import types
-from hafiza import SUNUM, Hafiza
+from hafiza import GIZLI, SUNUM, Hafiza, gizli_mi
 from hatirlatici import Hatirlaticilar
 from onay import Onay
 from pencere import Pencere, PencereYok
@@ -70,6 +73,8 @@ TEPKI_SN = 0.4  # model bir sonuca bundan çabuk yanıt veremez: daha erken gele
 YAYIN_ARA_SN = 0.25
 KILIT_ARA_SN = 3
 YAYIN_KOPUK_SN = 8  # telefon bu kadar süre görüntü alamazsa iş durur: göremediğini durduramaz
+YEDEK_SN = 20  # alarm çalarken bu kadar süre açık sayfa yoksa Windows iletisi çıkar
+GUNLUK_SINIR = 2_000_000  # konuşma günlüğü bundan büyükse, alışkanlık ararken okunmayan eski kısmı atılır
 
 log = logging.getLogger("asistan")
 
@@ -77,17 +82,28 @@ log = logging.getLogger("asistan")
 # -- ayarlar ve anahtar -------------------------------------------------------------------
 
 
-def ayar_oku() -> dict[str, str]:
-    try:
-        kayitli = json.loads((DIZIN / "ayar.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        kayitli = {}
-    ayar = {**VARSAYILAN, **{k: v for k, v in kayitli.items() if k in VARSAYILAN and isinstance(v, str)}}
+KAPALI = {"ekran": "kapali", "ogrenme": "kapali"}  # izinler: ne seçildiği bilinmiyorsa
+
+
+def _kayitli_ayar() -> dict[str, str]:
+    """Dosya var ama okunamıyorsa OSError."""
+    yol = DIZIN / "ayar.json"
+    if (kayitli := kayit.oku(yol, dict)) is None:
+        kayitli = KAPALI if kayit.yedekler(yol) else {}
+    ayar = {**VARSAYILAN, **{k: v for k, v in kayitli.items() if k in VARSAYILAN and isinstance(v, str)}, **{k: "kapali" for k in KAPALI if kayitli.get(k, "acik") != "acik"}}
     return ayar if ayar["ses"] in SESLER and ayar["tempo"] in TEMPOLAR else {**ayar, "ses": "Charon", "tempo": "canli"}
 
 
+def ayar_oku() -> dict[str, str]:
+    try:
+        return _kayitli_ayar()
+    except OSError as hata:
+        log.warning("Ayarlar okunamadı: %s", type(hata).__name__)
+        return {**VARSAYILAN, **KAPALI}
+
+
 def ayar_yaz(yeni: dict) -> dict[str, str]:
-    ayar = ayar_oku()
+    ayar = _kayitli_ayar()  # okunamıyorsa üstüne yazma
     if yeni.get("ses") in SESLER:
         ayar["ses"] = yeni["ses"]
     if yeni.get("tempo") in TEMPOLAR:
@@ -100,8 +116,7 @@ def ayar_yaz(yeni: dict) -> dict[str, str]:
         ayar["ogrenme"] = yeni["ogrenme"]
     if isinstance(yeni.get("sehir"), str) and 0 < len(yeni["sehir"].strip()) <= 60:
         ayar["sehir"] = re.sub(r"[^\w .,'’-]", "", yeni["sehir"]).strip()
-    DIZIN.mkdir(parents=True, exist_ok=True)
-    (DIZIN / "ayar.json").write_text(json.dumps(ayar, ensure_ascii=False, indent=2), encoding="utf-8")
+    kayit.yaz(DIZIN / "ayar.json", ayar)
     return ayar
 
 
@@ -114,11 +129,47 @@ def gizle(metin: object) -> str:
     return re.sub(r"(AIza|AQ\.)[\w.-]{10,}|(?<=key=)[^&\s'\"]+", "***", str(metin))
 
 
+SERBEST = ("yaz", "mesaj_hazirla", "aklinda_tut", "tercih_ogren")  # girdisi kullanıcının kendi metni olan araçlar
+_gunluk_boyu = 0  # son ayıklamadan kalan
+
+
+def girdi_ozeti(ad: str, girdi: dict) -> str:
+    """Aracın günlüğe yazılan girdisi: şifreye benzeyen hiç, kullanıcının metni yalnızca uzunluğuyla."""
+    ozet = lambda k, v: GIZLI if gizli_mi(str(v)) else f"({len(v)} harf)" if ad in SERBEST and k != "kanal" and isinstance(v, str) else v  # noqa: E731
+    return json.dumps({k: ozet(k, v) for k, v in girdi.items()}, ensure_ascii=False)
+
+
 def gunluk(**olay: object) -> None:
     """Konuşma günlüğü: yalnızca bu bilgisayarda durur, sorun ararken okunur."""
-    DIZIN.mkdir(parents=True, exist_ok=True)
-    with (DIZIN / "konusma.jsonl").open("a", encoding="utf-8") as f:
-        f.write(json.dumps({"ts": datetime.now().isoformat(timespec="milliseconds"), **olay}, ensure_ascii=False) + "\n")
+    global _gunluk_boyu
+    yol = DIZIN / "konusma.jsonl"
+    satir = json.dumps({"ts": datetime.now().isoformat(timespec="milliseconds"), **olay}, ensure_ascii=False) + "\n"
+    try:
+        yol.parent.mkdir(parents=True, exist_ok=True)
+        with kayit.dene(lambda: yol.open("a", encoding="utf-8")) as f:
+            f.write(satir)
+            boy = f.tell()
+        if boy > max(GUNLUK_SINIR, _gunluk_boyu * 1.25):  # korunan kısım sınırdan büyükse her satırda yeniden okunmasın
+            _gunluk_boyu = boy
+            gunlugu_ayikla(yol)
+            _gunluk_boyu = yol.stat().st_size
+    except OSError as hata:  # günlük yüzünden konuşma kesilmesin
+        log.warning("Konuşma günlüğü yazılamadı: %s", type(hata).__name__)
+
+
+def gunlugu_ayikla(yol: Path) -> None:
+    """Alışkanlık ararken okunan son günler kalır, öncesi atılır."""
+    sinir, kalan = (datetime.now() - timedelta(days=GUN)).isoformat(), []
+    for satir in yol.read_text(encoding="utf-8", errors="replace").split("\n"):
+        with contextlib.suppress(ValueError, KeyError, TypeError):  # yazılırken kesilmiş satır
+            if str(json.loads(satir)["ts"]) > sinir:
+                kalan.append(f"{satir}\n")
+    kayit.metin_yaz(yol, "".join(kalan))
+
+
+def log_dosyasi(yol: Path) -> RotatingFileHandler:
+    """Programın kendi günlüğü: dolunca bir öncekiyle yer değiştirir."""
+    return RotatingFileHandler(yol, maxBytes=1_000_000, backupCount=1, encoding="utf-8")
 
 
 # -- Gemini -------------------------------------------------------------------------------
@@ -264,6 +315,7 @@ class Kopru:
         self.giden: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=200)  # bağlanırken ~8 sn ses bekler. None: mikrofon kapandı
         self.yazilan = ""  # model konuşurken yazıyla gelen söz: önceki turun bitişi onu silmesin
         self.sen = self.asistan = ""
+        self.gizli = False  # son söz şifreye benziyordu: günlüğe geçmez
         self.konusuyor = self.yenile = self.kesildi = False
         self.isler: dict[str, asyncio.Task] = {}  # süren araçlar
         self.kareler: set[asyncio.Task] = set()
@@ -283,6 +335,7 @@ class Kopru:
         self.calma_bitis = 0.0  # gönderilen sesin çalınması bu anda biter
         self.sozlu_tur = -1  # asistanın en son konuştuğu tur
         self.temiz_oturum = False  # yanıt bitince eskisini sürdürmeyen bir oturum açılır: ses değişti veya sohbet takıldı
+        self.unutma: int | None = None  # her şey unutulduğunda `asistan`ın boyu: "unuttum" dedikten sonra temiz oturum açılır
         self.ret_nedeni, self.ret_soyle, self.ret_an = "", False, 0.0
 
     async def bildir(self, **olay: object) -> None:
@@ -515,13 +568,16 @@ class Kopru:
                 self.acilan -= acar
         await self.sonucu_goster(cagri.name, sonuc)
         if cagri.name in araclar.EKRAN:
-            gunluk(ekran=cagri.name, **{k: girdi[k] for k in ("x", "y", "x2", "y2", "sag_px", "asagi_px", "hedef", "tuslar", "yon") if k in girdi}, sonuc=next(iter(sonuc.items())), **{k: sonuc[k] for k in ("not",) if k in sonuc and cagri.name != "ekran_ac"})
+            gunluk(ekran=cagri.name, **{k: GIZLI if gizli_mi(str(girdi[k])) else girdi[k] for k in ("x", "y", "x2", "y2", "sag_px", "asagi_px", "hedef", "tuslar", "yon") if k in girdi}, sonuc=next(iter(sonuc.items())), **{k: sonuc[k] for k in ("not",) if k in sonuc and cagri.name != "ekran_ac"})
         elif cagri.name == "ekran_kapat":
-            gunluk(ekran=cagri.name, sonuc=["olmayan", sonuc["olmayan"]] if sonuc.get("olmayan") else ["ekran", "kapandı"])
+            olmayan = [GIZLI if gizli_mi(o) else "yaz" if o.startswith("yaz:") else o for o in sonuc.get("olmayan", [])]
+            gunluk(ekran=cagri.name, sonuc=["olmayan", olmayan] if olmayan else ["ekran", "kapandı"])
         surer = a["ekran"].acik and cagri.name in araclar.EKRANI_DEGISTIREN and not {"hata", "onay_gerekiyor"} & sonuc.keys()
-        if cagri.name in ("aklinda_tut", "tercih_ogren", "unut") and ("kaydedildi" in sonuc or "unutuldu" in sonuc):
+        if cagri.name in ("aklinda_tut", "tercih_ogren", "unut", "onay_ver") and ("kaydedildi" in sonuc or "unutuldu" in sonuc):
             await self.yonergeyi_tazele()
-        self.yapilan.append(f"{cagri.name}({json.dumps(girdi, ensure_ascii=False)}){' HATA' if 'hata' in sonuc else ''}")
+        if cagri.name == "onay_ver" and "unutuldu" in sonuc:
+            konusmayi_unut(a)
+        self.yapilan.append(f"{cagri.name}({girdi_ozeti(cagri.name, girdi)}){' HATA' if 'hata' in sonuc else ''}")
         # Durdurulunca yarım kalan her işlem ayrı bir "Durdum efendim" doğurmasın: onu ekran_durdu bir kez söyletir
         sus = (surer or self.esc_kilidi) and cagri.name in araclar.EKRAN or cagri.name == "ekran_kapat" and await self.soyledi_mi(tur_no)
         sessiz = types.FunctionResponseScheduling.SILENT if sus else None
@@ -625,9 +681,10 @@ class Kopru:
                 if self.app["ekran"].acik and self.asistan:
                     asyncio.get_running_loop().call_later(EKRAN_BITIS_SN, self.ekran_bitti_mi, self.ekran_an)
                 await self.bildir(tur="bitti")
+                soylendi = self.unutma is None or len(self.asistan) > self.unutma
                 self.tur_bitti()
                 self.sen, self.yazilan = self.yazilan, ""
-                self.yenile = self.yenile or self.temiz_oturum
+                self.yenile = self.yenile or self.temiz_oturum and soylendi
             self.kesildi = False
 
     def soru(self) -> str:
@@ -650,13 +707,15 @@ class Kopru:
             self.reddedildi()
         if self.sen or self.asistan:
             fark = None if self.telefonda else self.app["yakin"].fark()
-            gunluk(sen=self.sen.strip(), asistan=self.asistan.strip(), kesildi=kesildi, **({"araclar": self.yapilan} if self.yapilan else {}), **({"ses_db": fark} if fark is not None else {}))
-            if not ret:
+            self.gizli = self.unutma is not None or (gizli_mi(self.sen) if self.sen else self.gizli)  # yanıt, sonraki turda gelse de gizli sözü yineleyebilir
+            gunluk(sen=GIZLI if self.sen and self.gizli else self.sen.strip(), asistan=GIZLI if self.asistan and (self.gizli or gizli_mi(self.asistan)) else self.asistan.strip(), kesildi=kesildi, **({"araclar": self.yapilan} if self.yapilan else {}), **({"ses_db": fark} if fark is not None else {}))
+            if not ret and self.unutma is None:
                 self.app["durum"]["gecmis"].append((time.time(), self.sen.strip(), self.asistan.strip()))
             self.konusuldu = True
         self.sozlu_tur = self.tur_no if self.asistan else self.sozlu_tur
         self.sen = self.asistan = ""
         self.durus = self.durus and (self.durus[0], 0)
+        self.unutma = self.unutma and 0
         self.yapilan = []
         self.tur_no += 1
         self.konusuyor = False
@@ -702,6 +761,7 @@ class Kopru:
                     tutamac = None
                 basladi = time.time()
                 self.yenile = self.temiz_oturum = False
+                self.unutma = None
                 try:
                     async with self.app["baglan"](oturum_ayari(ayar_oku(), tutamac, self.app["hafiza"].liste, self.telefonda)) as oturum:
                         self.oturum = oturum
@@ -992,9 +1052,8 @@ async def ayar_kaydet(istek: web.Request) -> web.Response:
 
 
 async def sinav_kaydet(istek: web.Request) -> web.Response:
-    DIZIN.mkdir(parents=True, exist_ok=True)
     g = await istek.json()
-    (DIZIN / ("uyandirma.json" if g.get("tur") == "uyandirma" else "sinav.json")).write_text(json.dumps(g, ensure_ascii=False, indent=2), encoding="utf-8")
+    kayit.yaz(DIZIN / ("uyandirma.json" if g.get("tur") == "uyandirma" else "sinav.json"), g)
     return web.json_response({"tamam": True})
 
 
@@ -1055,9 +1114,19 @@ async def hatirlatici_islem(istek: web.Request) -> web.Response:
     return web.json_response({"tamam": True})
 
 
+def konusmayi_unut(app: web.Application) -> None:
+    """Her şeyin unutulması onaylandı: süren konuşma ne bellekte ne Google'daki oturumda kalsın."""
+    app["durum"]["gecmis"].clear()
+    app["durum"]["tutamac"] = (None, 0.0)
+    if kopru := app["durum"].get("kopru"):
+        kopru.temiz_oturum, kopru.unutma = True, len(kopru.asistan)
+
+
 async def onay_karari(app: web.Application, no: int, kabul: bool) -> dict:
     sonuc = app["onay"].dugmeyle(no, kabul)
     gunluk(dugme="evet" if kabul else "vazgeç", sonuc=sonuc)
+    if "unutuldu" in sonuc:
+        konusmayi_unut(app)
     if (kopru := app["durum"].get("kopru")) and not kopru.ws.closed:
         if "unutuldu" in sonuc:
             await kopru.yonergeyi_tazele()
@@ -1072,7 +1141,7 @@ async def onay_islem(istek: web.Request) -> web.Response:
 
 
 async def pencere_goster(istek: web.Request) -> web.Response:
-    istek.app["pencere"].goster()
+    await asyncio.to_thread(istek.app["pencere"].goster)
     return web.json_response({"tamam": True})
 
 
@@ -1100,10 +1169,15 @@ def durumlar(app: web.Application) -> list[str]:
 # -- telefon ------------------------------------------------------------------------------
 
 
+TELEFON_OKUNAMADI = "Kayıtlı telefonlar şu an okunamıyor. Biraz sonra yeniden deneyin."
+
+
 @web.middleware
 async def yalniz_telefon(istek: web.Request, handler):
     if istek.headers.get("Origin"):  # uygulama bunu göndermez: bir web sayfası kod denemesin
         raise web.HTTPForbidden(text="Yalnızca Asistan uygulaması bağlanabilir.")
+    if istek.app["ana"]["telefonlar"].eksik:  # 401 alan telefon eşleşmesini siler
+        return web.json_response({"hata": TELEFON_OKUNAMADI}, status=503)
     if istek.path != "/esle" and not (tel := istek.app["ana"]["telefonlar"].tani(istek.headers.get("Authorization"))):
         return web.json_response({"hata": "Bu telefon eşleşmemiş."}, status=401)
     if istek.path != "/esle":
@@ -1173,6 +1247,8 @@ async def telefonu_birak(app: web.Application) -> None:
 async def telefon_islem(istek: web.Request) -> web.Response:
     """Penceredeki "Telefon" bölümü: eşleştirme kodu verir veya telefonu kaldırır."""
     app, g = istek.app, await istek.json()
+    if app["telefonlar"].eksik:
+        return web.json_response({"hata": TELEFON_OKUNAMADI}, status=400)
     if g.get("islem") == "sil":
         app["telefonlar"].sil(int(g["no"]))
         if app["telefonlar"].bagli and app["durum"].get("telefon_no") == int(g["no"]) and (ws := app["durum"].get("ws")):
@@ -1193,33 +1269,80 @@ async def telefon_islem(istek: web.Request) -> web.Response:
     return web.json_response({"adres": adres, **app["telefonlar"].kod_uret()})
 
 
-async def telefon_hazirla(app: web.Application):
-    """Eşleşmiş telefon varsa program açılınca onu da bekler."""
+async def eslesen_varsa_dinle(app: web.Application) -> None:
     if app["telefonlar"].liste:
         try:
             await telefonu_dinle(app)
         except OSError as hata:
             log.warning("Telefon ucu açılamadı: %s", hata)
+
+
+async def telefon_hazirla(app: web.Application):
+    """Eşleşmiş telefon varsa program açılınca onu da bekler."""
+    await eslesen_varsa_dinle(app)
     yield
     await telefonu_birak(app)
 
 
+def calanlar(app: web.Application) -> list[dict]:
+    return [h for h in app["hatirlaticilar"].goster() if h["caliyor"]]
+
+
+def calacak_sayfa(app: web.Application) -> bool:
+    """Tarayıcıdaki sekme sayılmaz: hiç tıklanmamışsa tarayıcı ses çıkarttırmaz."""
+    return bool(app["durum"]["pencereler"]) and not app["pencere"].tarayicida
+
+
+def windows_iletisiyle_cal(app: web.Application, liste: list[dict]) -> None:
+    """Alarm çalıyor ama onu çalacak sayfa yok: pencere açılamıyor veya yanıt vermiyor."""
+    dongu, bunlar = asyncio.get_running_loop(), {(h["no"], h["an"]) for h in liste}
+    kalan = lambda: [h["no"] for h in calanlar(app) if (h["no"], h["an"]) in bunlar]  # noqa: E731
+
+    def sustur() -> None:
+        for no in kalan():
+            app["hatirlaticilar"].sustur(no)
+
+    log.warning("Alarm çalarken açık pencere yok, Windows iletisi gösteriliyor")
+    app["pencere"].uyar("\n".join(f"{h['metin']} ({h['zaman']})" for h in liste), lambda: bool(kalan()) and not calacak_sayfa(app), lambda: not kalan(), lambda: dongu.call_soon_threadsafe(sustur))
+
+
 async def hatirlatici_bekle(app: web.Application):
+    arka = app["durum"]["arka"]
+
+    async def pencereye(goster: bool) -> None:
+        try:
+            await asyncio.to_thread(partial(app["pencere"].goster, kendiliginden=True) if goster else app["pencere"].birak)
+        except Exception:
+            log.exception("Alarm penceresi gösterilemedi")
+
     async def dongu() -> None:
+        gun, sessiz, uyarilan, goster, is_ = datetime.now().date(), 0, set(), False, None
         while True:
             try:
+                if any([app[ad].yukle() for ad in ("hatirlaticilar", "hafiza", "telefonlar")]):  # açılışta okunamayan dosya
+                    app["yay"]()
+                    await eslesen_varsa_dinle(app)
+                if gun != (gun := datetime.now().date()):  # "yarın 07:00" artık "bugün 07:00"
+                    app["yay"]()
                 app["onay"].suresi_doldu_mu()
-                if app["hatirlaticilar"].zamani_gelen():
-                    app["pencere"].goster(kendiliginden=True)
-                elif not any(h["caliyor"] for h in app["hatirlaticilar"].goster()):
-                    app["pencere"].birak()
+                goster = app["hatirlaticilar"].zamani_gelen() or goster
+                calan = calanlar(app)
+                if (goster or not calan) and (is_ is None or is_.done()):  # yanıt vermeyen pencere sayacı durdurmasın
+                    arka.add(is_ := asyncio.create_task(pencereye(goster and bool(calan))))
+                    is_.add_done_callback(arka.discard)
+                    goster = False
+                yeni = [h for h in calan if (h["no"], h["an"]) not in uyarilan]
+                sessiz = sessiz + 1 if yeni and not calacak_sayfa(app) else 0
+                if sessiz >= YEDEK_SN:
+                    uyarilan.update((h["no"], h["an"]) for h in yeni)
+                    windows_iletisiyle_cal(app, yeni)
             except Exception:  # tek bir hata bütün alarmları susturmasın
                 log.exception("Hatırlatıcı çalınamadı")
             await asyncio.sleep(1)
 
     is_ = asyncio.create_task(dongu())
     yield
-    for i in (is_, *app["durum"]["arka"]):
+    for i in (is_, *arka):
         i.cancel()
 
 
@@ -1332,19 +1455,28 @@ def kapat_iste() -> None:
 
 async def pencereyi_koru(app: web.Application) -> None:
     """Pencere kapanırsa yerine görünmezini açar: program ancak "Tamamen kapat" denince durur."""
-    pencere, issiz = app["pencere"], 0
+    pencere, issiz, acilamayan, bizden = app["pencere"], 0, 0, 0  # bizden: yanıt vermediği için programın kapattığı pencere
     while not app["cik"].is_set():
-        if await asyncio.to_thread(pencere.bak):
-            log.info("Pencere kapatıldı, arka planda sürüyor")
-            if any(h["caliyor"] for h in app["hatirlaticilar"].goster()):
-                app["hatirlaticilar"].sustur()  # çalarken pencereyi kapatmak "Tamam" demektir
-        issiz = 0 if app["durum"]["pencereler"] or pencere.tarayicida else issiz + 1
-        if issiz > 120:  # bir dakikadır sayfadan ses yok: çökmüş olabilir
-            log.warning("Pencere yanıt vermiyor, yenisi açılıyor")
-            pencere.kapat()
-            issiz = 0
+        onceki, calan, acilamadi = pencere.h, calanlar(app), True
+        try:
+            kapandi = await asyncio.to_thread(pencere.bak)
+            acilamadi = pencere.acilamadi
+            if kapandi and onceki != bizden:
+                log.info("Pencere kapatıldı, arka planda sürüyor")
+                for h in calan:  # çalarken pencereyi kapatmak "Tamam" demektir. Yenisi açılırken başlayan ise daha duyulmadı
+                    app["hatirlaticilar"].sustur(h["no"])
+            if pencere.h not in (None, onceki) and calanlar(app):  # çöken pencerenin yerine açılan, alarmı yeniden çalar
+                await asyncio.to_thread(pencere.goster, True)
+            issiz = 0 if app["durum"]["pencereler"] or pencere.tarayicida or acilamadi else issiz + 1
+            if issiz > 120:  # bir dakikadır sayfadan ses yok: çökmüş olabilir
+                log.warning("Pencere yanıt vermiyor, yenisi açılıyor")
+                issiz, bizden = 0, pencere.h
+                pencere.kapat()
+        except Exception:  # program ve alarmlar pencere yüzünden durmasın
+            log.exception("Pencere yenilenemedi")
+        acilamayan = acilamayan + 1 if acilamadi else 0
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(app["cik"].wait(), 0.5)
+            await asyncio.wait_for(app["cik"].wait(), min(60, 2 ** (acilamayan - 1)) if acilamayan else 0.5)
     await asyncio.to_thread(pencere.kapat, True)
 
 
@@ -1378,7 +1510,7 @@ if __name__ == "__main__":
     if "--kapat" in sys.argv:
         sys.exit(kapat_iste())
     DIZIN.mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(filename=DIZIN / "sunucu.log", encoding="utf-8", level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(handlers=[log_dosyasi(DIZIN / "sunucu.log")], level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("google_genai").setLevel(logging.WARNING)
     for ad in ("httpx", "primp", "ddgs"):  # arama sorgularını günlüğe yazıyorlar
         logging.getLogger(ad).setLevel(logging.WARNING)

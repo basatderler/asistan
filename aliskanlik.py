@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import kayit
 from bilgisayar import sade
-from hafiza import Hafiza, gizli_mi
+from hafiza import GIZLI, Hafiza, gizli_mi
 
 EN_AZ_YENI = 10  # son bakıştan beri bu kadar yeni söz yoksa bakılmaz
 EN_COK_SOZ = 250
@@ -28,8 +30,9 @@ log = logging.getLogger("asistan")
 def sozler(gunluk: Path, baslangic: str) -> list[dict]:
     """Kullanıcının sözleri, her birinin yanında asistanın yanıtı ve kullandığı araçların yalnızca adları."""
     liste: list[dict] = []
+    atla = False  # son söz gizliydi: devamında gelen yanıt da onu yineleyebilir
     try:
-        satirlar = gunluk.read_text(encoding="utf-8").splitlines()
+        satirlar = gunluk.read_text(encoding="utf-8", errors="replace").split("\n")
     except OSError:
         return []
     for satir in satirlar:
@@ -41,10 +44,14 @@ def sozler(gunluk: Path, baslangic: str) -> list[dict]:
             continue
         sen, yanit = str(k["sen"]).strip(), str(k.get("asistan", "")).strip()
         araclar = [str(a).split("(")[0] for a in k.get("araclar", [])]
+        yanit = "" if yanit == GIZLI or gizli_mi(yanit) else yanit
+        atla = sen == GIZLI or gizli_mi(sen) if sen else atla
+        if atla:
+            continue
         if not sen and liste:  # aynı sözün devamı: ekranda iş yaparken yanıt sonradan gelir
             liste[-1]["asistan"] = f"{liste[-1]['asistan']} {yanit}".strip()[:240]
             liste[-1]["araclar"] += araclar
-        elif sen and sade(sen) != "asistan" and not gizli_mi(sen):
+        elif sen and sade(sen) != "asistan":
             liste.append({"ts": k["ts"], "sen": sen[:300], "asistan": yanit[:240], "araclar": araclar})
     return liste[-EN_COK_SOZ:]
 
@@ -90,30 +97,39 @@ class Aliskanlik:
         self.gunluk, self.yol, self.hafiza, self.danis = dizin / "konusma.jsonl", dizin / "aliskanlik.json", hafiza, danis
         self.suruyor = False
         try:
-            self.durum = {k: str(v) for k, v in json.loads(self.yol.read_text(encoding="utf-8")).items()}
-        except (OSError, ValueError, AttributeError):
-            self.durum = {}
-        hafiza.oneri_istenmedi = self.bastan
+            self.durum = {k: str(v) for k, v in (kayit.oku(self.yol, dict) or {}).items()}
+            bilinmiyor = not self.durum and bool(kayit.yedekler(self.yol))
+        except OSError:
+            self.durum, bilinmiyor = {}, True
+        if bilinmiyor:  # hangi konuşmalara bakılmayacağı orada yazıyordu
+            self.durum = {"baslangic": self._simdi()}
+        hafiza.oneri_istenmedi, hafiza.gunluk = self.bastan, self.gunluk
+
+    @staticmethod
+    def _simdi() -> str:
+        return datetime.now().isoformat(timespec="milliseconds")
 
     def _kaydet(self, **yeni: str) -> None:
         self.durum.update(yeni)
-        self.yol.parent.mkdir(parents=True, exist_ok=True)
-        self.yol.write_text(json.dumps(self.durum), encoding="utf-8")
+        kayit.yaz(self.yol, self.durum)
 
     def bastan(self) -> None:
         """Öneri istenmedi veya her şey unutuldu: bundan önceki konuşmalara bir daha bakılmaz."""
-        self._kaydet(baslangic=datetime.now().isoformat(timespec="milliseconds"))
+        try:
+            self._kaydet(baslangic=self._simdi())
+        except OSError as hata:
+            log.warning("Alışkanlık kaydı yazılamadı: %s", type(hata).__name__)
 
     async def bak(self) -> list[str]:
         """Yeterince yeni konuşma biriktiyse bakar. Eklenen önerileri döndürür."""
         if self.suruyor or len(self.hafiza.olan("oneri")) >= EN_COK_ONERI:
             return []
         baslangic = max(self.durum.get("baslangic", ""), (datetime.now() - timedelta(days=GUN)).isoformat())
-        liste = sozler(self.gunluk, baslangic)
-        if sum(s["ts"] > self.durum.get("bakilan", "") for s in liste) < EN_AZ_YENI:
-            return []
         self.suruyor = True
         try:
+            liste = await asyncio.to_thread(sozler, self.gunluk, baslangic)
+            if sum(s["ts"] > self.durum.get("bakilan", "") for s in liste) < EN_AZ_YENI or self.durum.get("baslangic", "") > baslangic:
+                return []
             yanit = await self.danis(istem(liste, [h["bilgi"] for h in self.hafiza.liste]), SEMA)
             if self.durum.get("baslangic", "") > liste[-1]["ts"]:
                 return []  # bu arada her şey unutuldu

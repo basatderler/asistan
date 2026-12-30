@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import json
 import re
 import secrets
 import shutil
@@ -18,6 +17,8 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+
+import kayit
 
 KAPI = 8766
 KOD_SN = 300
@@ -28,26 +29,19 @@ def _ozet(anahtar: str) -> str:
     return hashlib.sha256(anahtar.encode()).hexdigest()
 
 
-class Telefonlar:
+class Telefonlar(kayit.Liste):
     def __init__(self, yol: Path, degisti: Callable[[], None] = lambda: None) -> None:
-        self.yol, self.degisti = yol, degisti
+        super().__init__(yol, degisti)
         self.kod, self.son, self.kalan = "", 0.0, 0
         self.bagli: str | None = None  # şu an Asistan'ı kullanan telefonun adı
-        try:
-            kayitli = json.loads(yol.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            kayitli = []
-        self.liste = [t for t in kayitli if isinstance(t, dict) and {"no", "ad", "ozet", "eklendi"} <= t.keys()] if isinstance(kayitli, list) else []
+
+    def duzelt(self, k: dict) -> dict:
+        if not (isinstance(k["ozet"], str) and k["ozet"].isascii()):  # `tani` karşılaştıramaz
+            raise ValueError("ozet")
+        return {"no": int(k["no"]), "ad": str(k["ad"]), "ozet": k["ozet"], "eklendi": str(k["eklendi"])}
 
     def goster(self) -> list[dict]:
         return [{k: t[k] for k in ("no", "ad", "eklendi")} for t in self.liste]
-
-    def _yaz(self) -> None:
-        self.yol.parent.mkdir(parents=True, exist_ok=True)
-        gecici = self.yol.with_suffix(".yeni")
-        gecici.write_text(json.dumps(self.liste, ensure_ascii=False, indent=2), encoding="utf-8")
-        gecici.replace(self.yol)
-        self.degisti()
 
     def kod_uret(self) -> dict:
         self.kod, self.son, self.kalan = f"{secrets.randbelow(10**6):06d}", time.monotonic() + KOD_SN, EN_COK_DENEME
@@ -66,8 +60,7 @@ class Telefonlar:
             return {"hata": "Kod yanlış. Bilgisayardaki pencerede yazan 6 haneyi girin."}
         self.kod, anahtar = "", secrets.token_urlsafe(32)
         ad = re.sub(r"[^\w .,'()+-]", "", ad).strip()[:40] or "Telefon"
-        self.liste.append({"no": max((t["no"] for t in self.liste), default=0) + 1, "ad": ad, "ozet": _ozet(anahtar), "eklendi": f"{datetime.now():%d.%m.%Y}"})
-        self._yaz()
+        self._kaydet([*self.liste, {"no": max((t["no"] for t in self.liste), default=0) + 1, "ad": ad, "ozet": _ozet(anahtar), "eklendi": f"{datetime.now():%d.%m.%Y}"}])
         return {"anahtar": anahtar}
 
     def tani(self, baslik: str | None) -> dict | None:
@@ -80,9 +73,8 @@ class Telefonlar:
     def sil(self, no: int) -> bool:
         kalan = [t for t in self.liste if t["no"] != no]
         silindi = len(kalan) < len(self.liste)
-        self.liste = kalan
         if silindi:
-            self._yaz()
+            self._kaydet(kalan)
         return silindi
 
 

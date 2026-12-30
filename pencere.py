@@ -17,12 +17,17 @@ import threading
 import time
 import webbrowser
 import winreg
+import winsound
+from collections.abc import Callable
 from ctypes import wintypes as w
 from pathlib import Path
 
 log = logging.getLogger("asistan")
 
 BASLIK = "Asistan"
+BIP_ADET, BIP_ARA_SN = 40, 1.0  # yedek alarm sesi yaklaşık bir dakika sürer
+ILETI_ARA_SN = 5  # açılamayan yedek ileti bu arayla yeniden denenir
+BEKLEME = 0x4000  # ASYNCWINDOWPOS: donmuş pencerenin yanıtı beklenmez
 WEBVIEW2 = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 # Görünmezken de sayfa tam hızda çalışsın ve ses, düğmeye basılmadan çalabilsin
 BAYRAKLAR = ("--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows")
@@ -56,7 +61,34 @@ def _komut_satiri(pid: int) -> str:
         k.CloseHandle(surec)
 
 
+def _bip() -> None:
+    with contextlib.suppress(RuntimeError):  # ses aygıtı yok
+        winsound.Beep(880, 250)
+        winsound.Beep(1175, 350)
+
+
+def _ileti(metin: str) -> int:
+    """Kullanıcı "Tamam" diyene kadar bekler. 0: açılamadı."""
+    return ctypes.WinDLL("user32").MessageBoxW(None, metin, BASLIK, 0x30 | 0x40000)  # ICONWARNING | TOPMOST
+
+
+def _iletiyi_kapat(no: int) -> None:
+    """Bu iş parçacığının açtığı ileti kutusunu kapatır."""
+    u = ctypes.WinDLL("user32")
+
+    @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    def kapat(h, _):
+        if u.IsWindowVisible(w.HWND(h)):
+            u.PostMessageW(w.HWND(h), 0x10, 0, 0)  # WM_CLOSE
+        return True
+
+    u.EnumThreadWindows(no, kapat, 0)
+
+
 class PencereYok:
+    h: int | None = None
+    tarayicida = acilamadi = False
+
     def goster(self, kendiliginden: bool = False) -> None: ...
 
     def birak(self) -> None: ...
@@ -66,13 +98,17 @@ class PencereYok:
     def bizim(self, h: int) -> bool:
         return False
 
+    def uyar(self, metin: str, surer: Callable[[], bool], bitti: Callable[[], bool], tamam: Callable[[], None]) -> None: ...
+
 
 class Pencere(PencereYok):
+    """Pencere ayrı bir süreçte ve donmuş olabilir: `kilit` tutulurken yanıtını bekleyen bir Windows çağrısı yapılmaz."""
+
     def __init__(self, adres: str, profil: Path, ek: tuple[str, ...] = ()) -> None:
         self.adres, self.profil, self.ek = adres, profil, ek
-        self.h: int | None = None
         self.surec: subprocess.Popen | None = None
-        self.gorunsun = self.kendiliginden = self.tarayicida = False
+        self.gorunsun = self.kendiliginden = False
+        self.gorundu = False  # şu anki pencere en son kullanıcının önünde miydi
         self.kilit = threading.Lock()
         self.u = ctypes.WinDLL("user32")
         self.u.SetWindowPos.argtypes = [w.HWND, w.HWND, *[ctypes.c_int] * 4, w.UINT]
@@ -103,23 +139,44 @@ class Pencere(PencereYok):
         return pid == os.getpid() or str(self.profil) in _komut_satiri(pid)
 
     def bak(self) -> bool:
-        """Pencere yoksa görünmez olarak açar. True: az önce kapatılmış."""
-        if self.tarayicida or self.h and self.u.IsWindow(self.h):
+        """Pencere yoksa görünmez olarak açar. True: görünen pencere az önce kapatılmış. Çöken veya görünmezken yok olan sayılmaz."""
+        if self.tarayicida:
             return False
         with self.kilit:
-            kapandi, self.h = self.h is not None, None
-            if kapandi:
-                self.gorunsun = self.kendiliginden = False
-        if not (h := self._bul()):  # program yeniden başladıysa eski pencere duruyor olabilir
-            h = self._ac()
+            if self.h and self.u.IsWindow(self.h):
+                self.gorundu = self.gorunsun and bool(self.u.IsWindowVisible(self.h))  # gösterme isteği sonradan işlenir
+                return False
+        kapandi = self.h is not None and self.gorundu and not self._coktu() and not self._windows_kapaniyor()
+        with self.kilit:
+            if self.h is not None:
+                self.gorunsun = self.kendiliginden = self.gorundu = False
+            self.h = None
+        try:
+            h = self._bul() or self._ac()  # program yeniden başladıysa eski pencere duruyor olabilir
+        except OSError as hata:
+            log.warning("Pencere başlatılamadı: %s", hata)
+            h = None
+        self.acilamadi = not h and not self.tarayicida
         if h:
             with self.kilit:
                 self.h = h
                 if self.gorunsun:
                     self._one()
                 else:
-                    self.u.ShowWindow(h, 0)
+                    self.u.ShowWindowAsync(h, 0)
+            if self.gorunsun and not self.kendiliginden:
+                self.u.SetForegroundWindow(h)
         return kapandi
+
+    def _windows_kapaniyor(self) -> bool:
+        """Kapanırken veya oturum kapatılırken pencereleri Windows kapatır, kullanıcı değil."""
+        return bool(self.u.GetSystemMetrics(0x2000))  # SM_SHUTTINGDOWN
+
+    def _coktu(self) -> bool:
+        """Süreç hatayla mı bitti? Kapatılan pencereninki 0 ile biter."""
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            return self.surec is not None and self.surec.wait(5) != 0
+        return False
 
     def _ac(self) -> int | None:
         if not webview2_var():
@@ -146,26 +203,26 @@ class Pencere(PencereYok):
     def _one(self) -> None:
         u, h, r, alan = self.u, self.h, w.RECT(), w.RECT()
         if u.IsIconic(h):
-            u.ShowWindow(h, 4 if self.kendiliginden else 9)  # SHOWNOACTIVATE, RESTORE
+            u.ShowWindowAsync(h, 4 if self.kendiliginden else 9)  # SHOWNOACTIVATE, RESTORE
         elif not u.IsWindowVisible(h) or u.GetWindowRect(h, ctypes.byref(r)) and r.left < -10000:
             u.GetWindowRect(h, ctypes.byref(r))
             u.SystemParametersInfoW(0x30, 0, ctypes.byref(alan), 0)  # görev çubuğu dışındaki alan
             x, y = (alan.left + alan.right - r.right + r.left) // 2, (alan.top + alan.bottom - r.bottom + r.top) // 2
-            u.SetWindowPos(h, None, x, max(alan.top, y), 0, 0, 0x0001 | 0x0004 | 0x0010)
-            u.ShowWindow(h, 4 if self.kendiliginden else 5)
+            u.SetWindowPos(h, None, x, max(alan.top, y), 0, 0, 0x0001 | 0x0004 | 0x0010 | BEKLEME)
+            u.ShowWindowAsync(h, 4 if self.kendiliginden else 5)
         for ust in (-1, -2):  # HWND_TOPMOST, sonra HWND_NOTOPMOST
-            u.SetWindowPos(h, ust, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
-        if not self.kendiliginden:
-            u.SetForegroundWindow(h)
+            u.SetWindowPos(h, ust, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | BEKLEME)
+        self.gorundu = bool(u.IsWindowVisible(h))
 
     def goster(self, kendiliginden: bool = False) -> None:
         """`kendiliginden`: alarm için, klavyeyi ele geçirmeden. İşi bitince `birak` yeniden gizler."""
         with self.kilit:
-            acikti = bool(self.h and self.u.IsWindowVisible(self.h))
-            self.kendiliginden = kendiliginden and not (acikti and not self.kendiliginden)
-            self.gorunsun = True
-            if self.h:
+            self.kendiliginden = kendiliginden and (self.kendiliginden or not self.gorunsun)
+            self.gorunsun, h = True, self.h
+            if h:
                 self._one()
+        if h and not kendiliginden:
+            self.u.SetForegroundWindow(h)
 
     def birak(self) -> None:
         if self.kendiliginden:
@@ -173,9 +230,36 @@ class Pencere(PencereYok):
 
     def gizle(self) -> None:
         with self.kilit:
-            self.gorunsun = self.kendiliginden = False
+            self.gorunsun = self.kendiliginden = self.gorundu = False
             if self.h:
-                self.u.ShowWindow(self.h, 0)
+                self.u.ShowWindowAsync(self.h, 0)
+
+    def uyar(self, metin: str, surer: Callable[[], bool], bitti: Callable[[], bool], tamam: Callable[[], None]) -> None:
+        """Pencere açılamıyorken alarmı Windows'un kendi iletisi ve sesiyle duyurur; beklemeden döner. `surer` iken ses çıkar, `bitti` olunca ileti kapanır."""
+        birak = threading.Event()
+
+        def goster() -> None:
+            while not birak.is_set():
+                if _ileti(metin):
+                    if not birak.is_set() and not self._windows_kapaniyor():
+                        tamam()
+                    return
+                birak.wait(ILETI_ARA_SN)  # açılamadı: kimse "Tamam" demedi
+
+        def cal() -> None:
+            bip = BIP_ADET
+            while kutu.is_alive():
+                if bitti():
+                    birak.set()
+                    _iletiyi_kapat(kutu.native_id)
+                elif bip and surer():
+                    _bip()
+                    bip -= 1
+                kutu.join(BIP_ARA_SN)
+
+        kutu = threading.Thread(target=goster, daemon=True, name="yedek-ileti")
+        kutu.start()
+        threading.Thread(target=cal, daemon=True, name="yedek-ses").start()
 
     def kapat(self, bekle: bool = False) -> None:
         """`bekle`: program kapanırken. Kurulum, dosyaları ancak pencere de bitince değiştirebilir."""

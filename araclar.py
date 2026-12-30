@@ -75,7 +75,10 @@ async def doviz_kuru(birim: str) -> dict:
     guncel = datetime.fromtimestamp(k["time_last_update_unix"])
     # Servis, kaynağın adının gösterilmesini istiyor
     kaynak = [{"baslik": "Rates By Exchange Rate API", "adres": "https://www.exchangerate-api.com"}]
-    return {"birim": birim, "turk_lirasi": round(k["rates"]["TRY"], 2), "guncelleme": f"{guncel:%d.%m.%Y %H:%M}", "not": "Günde bir güncellenir, anlık değildir.", "sonuclar": kaynak}
+    kur = k["rates"]["TRY"]
+    adet = 1 if kur >= 0.1 else 100 if kur >= 0.01 else 1000  # zayıf paranın bir birimi 0,00 görünürdü
+    cok = {"kac_birim": adet} if adet > 1 else {}
+    return {"birim": birim, **cok, "turk_lirasi": round(kur * adet, 2), "guncelleme": f"{guncel:%d.%m.%Y %H:%M}", "not": "Günde bir güncellenir, anlık değildir." + (f" Tutar {adet} {birim} içindir, öyle söyle." if cok else ""), "sonuclar": kaynak}
 
 
 def _ara(tur: str, sorgu: str) -> list[dict]:
@@ -240,6 +243,16 @@ def _sayi(deger: object) -> float | None:
     return float(deger) if isinstance(deger, int | float) and not isinstance(deger, bool) else None
 
 
+OKUNAMADI = {"hata": "Kayıtlar şu an diskten okunamıyor, hiçbir şey yapılmadı. Kullanıcıya bunu söyle; kayıt yok deme, biraz sonra yeniden istesin."}
+
+
+def uyku_uyarisi(h: Hatirlaticilar, no: int) -> dict:
+    an = next(datetime.fromisoformat(x["zaman"]) for x in h.liste if x["no"] == no)
+    if not (sn := bilgisayar.uyku_sn()) or (an - datetime.now()).total_seconds() <= sn:
+        return {}
+    return {"uyari": f"Bu bilgisayar {max(1, round(sn / 60))} dakika kullanılmayınca uykuya geçiyor. Uykudayken çalmaz, uyanınca çalar: bunu bu konuşmada bir kez, kısaca söyle."}
+
+
 async def ekranda(ad: str, g: dict, o: Ortam) -> dict:
     e, metin = o.ekran, lambda k, sinir=80: str(g.get(k) or "").strip()[:sinir]
     if ad == "ekran_kapat":
@@ -308,8 +321,13 @@ async def calistir(ad: str, g: dict, o: Ortam) -> dict:
                     return bilgisayar.site_ac(metin("adres", 500))
                 case "bilgisayar_sesi":
                     return bilgisayar.ses_duzeyi(metin("islem"), _sayi(g.get("yuzde")))
+                case "hatirlatici_kur" | "hatirlatici_listele" | "hatirlatici_sil" if o.hatirlaticilar.eksik:
+                    return OKUNAMADI
+                case "aklinda_tut" | "tercih_ogren" | "unut" if o.hafiza.eksik:
+                    return OKUNAMADI
                 case "hatirlatici_kur":
-                    return o.hatirlaticilar.kur(metin("metin"), g.get("alarm") is True, metin("tekrar"), saat=metin("saat"), gun=metin("gun"), dakika_sonra=_sayi(g.get("dakika_sonra")))
+                    h = o.hatirlaticilar.kur(metin("metin"), g.get("alarm") is True, metin("tekrar"), saat=metin("saat"), gun=metin("gun"), dakika_sonra=_sayi(g.get("dakika_sonra")))
+                    return {**h, **uyku_uyarisi(o.hatirlaticilar, h["no"])} if "kuruldu" in h else h
                 case "hatirlatici_listele":
                     return {"kurulu": o.hatirlaticilar.goster()}
                 case "hatirlatici_sil":
@@ -329,9 +347,9 @@ async def calistir(ad: str, g: dict, o: Ortam) -> dict:
                 case "aklinda_tut":
                     return o.hafiza.ekle(metin("bilgi", 300), _no(g.get("yerine")))
                 case "unut" if g.get("hepsi") is True:
-                    if not o.hafiza.liste:
+                    if not o.hafiza.liste and not (o.hafiza.gunluk and o.hafiza.gunluk.exists()):
                         return {"not": "Kayıtlı bir bilgi yok."}
-                    return o.onay.iste(f"Hafızamdaki {len(o.hafiza.liste)} kaydın hepsi silinecek: hakkınızda bildiklerim ve işleri nasıl istediğiniz. Bu geri alınamaz.", "Evet, hepsini unut", o.hafiza.hepsini_sil, o.tur)
+                    return o.onay.iste(f"Hafızamdaki {len(o.hafiza.liste)} kaydın hepsi silinecek: hakkınızda bildiklerim ve işleri nasıl istediğiniz. Konuşma günlüğündeki eski konuşmalar da silinecek. Bu geri alınamaz.", "Evet, hepsini unut", o.hafiza.hepsini_sil, o.tur)
                 case "unut":
                     return o.hafiza.sil(_no(g.get("no")))
                 case "dosya_bul":
