@@ -617,3 +617,15 @@ async def test_gercek_pencerede_kapatma_ile_cokme_ayrilir(ac, monkeypatch, tmp_p
         h = p.h
         p.kapat()
         await bekle_ki(lambda: not p.u.IsWindow(h), 10)
+
+
+def test_kapanan_pencere_beklenirken_gelen_istek_kaybolmaz(tmp_path):
+    p = Deneme(tmp_path)
+    p.bak()
+    p.goster()
+    p.bak()
+    p.yok_ol(0)
+    p.surec.wait = lambda sure=None: p.goster() or 0  # süreç kapanırken kısayola basıldı
+    assert p.bak() and p.u.acik == {2: True} and p.u.odak[-1] == 2
+    p.yok_ol(0)
+    assert p.bak() and p.u.acik == {3: False}  # istek yoksa yenisi görünmez açılır

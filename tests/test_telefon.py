@@ -632,3 +632,113 @@ async def test_telefon_uyurken_verilen_karar_uyaninca_soylenir(ac, http):  # noq
         await t.de(tur="uyan")
         await bekle_ki(lambda: g.dugmeler)
         assert "silindi" in g.dugmeler[0][1][0][1]
+
+
+@pytest.mark.parametrize("sonuc, yazi", [({"hata": "Dosya açık."}, "Dosya açık."), ({"silindi": "eski.pdf", "not": "Geri alınabilir."}, "Silindi: eski.pdf. Geri alınabilir."), ({"tiklandi": "Gönder"}, "Yapıldı.")])
+async def test_uyuyan_telefona_sonuc_yaziyla_gider(ac, http, sonuc, yazi):  # noqa: F811
+    e, tel, basliklar = await ekranla(ac, http, SahteGemini())
+    async with http.ws_connect(tel + "/ses", headers=basliklar) as ws:
+        t = Telefon(ws)
+        await t.bekle("bekliyor")
+        ac.son["onay"].iste("Yapılacak", "Evet", lambda: sonuc, 0)
+        await t.de(tur="onay", no=1, kabul=True)
+        assert (await t.bekle("ekran")) == {"tur": "ekran", "acik": False, "neden": yazi}
+        await asyncio.sleep(0.2)
+        assert t.turler().count("ekran") == 1
+
+
+@pytest.mark.parametrize("pencere", [False, True])  # araya bilgisayardaki pencere girse de
+async def test_is_biterken_bagli_olmayan_telefon_sonucu_baglaninca_ogrenir(ac, http, pencere):  # noqa: F811
+    g, yapilan = SahteGemini(), []
+    e, tel, basliklar = await ekranla(ac, http, g)
+    ac.son["uyandirici"] = lambda: type("K", (), {"dinle": lambda s, p: None})()
+    async with http.ws_connect(tel + "/ses", headers=basliklar) as ws:
+        t = Telefon(ws)
+        await t.bekle("bekliyor")
+        ac.son["onay"].iste("eski.pdf silinecek", "Evet, sil", surende(yapilan, 0.6), 0)
+        await t.de(tur="onay", no=1, kabul=True)
+        await bekle_ki(lambda: ac.son["onay"].goster() is None)
+    if pencere:
+        adres = f"http://127.0.0.1:{ac.son['kapi']}"
+        async with http.ws_connect(adres + "/ses?bekle=1", origin=adres) as p:
+            await oku(p, "bekliyor")
+            await bekle_ki(lambda: yapilan)
+    await bekle_ki(lambda: any("dugme" in k for k in gunluk()))
+    async with http.ws_connect(tel + "/ses", headers=basliklar) as ws:
+        t = Telefon(ws)
+        assert "eski.pdf" in (await t.bekle("ekran"))["neden"]
+        await t.de(tur="uyan")
+        await bekle_ki(lambda: g.dugmeler)
+        await asyncio.sleep(0.2)
+        assert len(g.dugmeler) == 1 and "silindi" in g.dugmeler[0][1][0][1]
+
+
+async def test_sesle_onaylanan_is_telefon_ayrilinca_da_ogrenilir(ac, http):  # noqa: F811
+    g, yapilan = SahteGemini(), []
+    g.yazinca = lambda o, m: o.ver(arac("onay_ver", "1"))
+    e, tel, basliklar = await ekranla(ac, http, g)
+    ac.son["onay"].iste("eski.pdf silinecek", "Evet, sil", surende(yapilan, 0.8), -1)
+    async with http.ws_connect(tel + "/ses", headers=basliklar) as ws:
+        await Telefon(ws).de(tur="yazi", metin="evet")
+        await bekle_ki(lambda: ac.son["onay"].suruyor)
+    async with http.ws_connect(tel + "/ses", headers=basliklar) as ws:  # iş bitmeden geri geldi
+        t = Telefon(ws)
+        await t.bekle("bekliyor")
+        assert not yapilan and "eski.pdf" in (await t.bekle("ekran"))["neden"]
+
+
+async def test_eski_karar_soylenmez(ac, http, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(sunucu, "KARAR_SN", 0.1)
+    g = SahteGemini()
+    e, tel, basliklar = await ekranla(ac, http, g)
+    async with http.ws_connect(tel + "/ses", headers=basliklar) as ws:
+        t = Telefon(ws)
+        await t.bekle("bekliyor")
+        ac.son["onay"].iste("eski.pdf silinecek", "Evet, sil", surende([], 0.3), 0)
+        await t.de(tur="onay", no=1, kabul=True)
+        await bekle_ki(lambda: ac.son["onay"].goster() is None)
+    await bekle_ki(lambda: any("dugme" in k for k in gunluk()))
+    await asyncio.sleep(0.2)
+    async with http.ws_connect(tel + "/ses", headers=basliklar) as ws:
+        t = Telefon(ws)
+        await t.bekle("bekliyor")
+        await t.de(tur="uyan")
+        await t.bekle("hazir")
+        await asyncio.sleep(0.2)
+        assert t.son("ekran") is None and not g.dugmeler
+
+
+async def test_telefon_yeniden_baglaninca_yazilan_evet_gecerli(ac, http):  # noqa: F811
+    """Uyuma, uyanma ve kopma tur sayılırsa onay, kullanıcı hiç konuşmadan eskir."""
+    g, yapilan = SahteGemini(), []
+    g.yazinca = lambda o, m: o.ver(*((arac("onay_ver", "1"),) if m == "evet" else (duyulan(""), soylenen("Silinsin mi?"), icerik(**BITTI))))
+    e, tel, basliklar = await ekranla(ac, http, g)
+    for i in range(4):
+        async with http.ws_connect(tel + "/ses", headers=basliklar) as ws:
+            t = Telefon(ws)
+            await t.bekle("bekliyor")
+            if i == 0:
+                await t.de(tur="yazi", metin="Eski dosyayı sil")
+                await t.bekle("asistan")
+                ac.son["onay"].iste("eski.pdf silinecek", "Evet, sil", lambda: yapilan.append(1) or {"silindi": "eski.pdf"}, ac.son["durum"]["kopru"].tur_no - 1)
+            elif i == 3:
+                await t.de(tur="yazi", metin="evet")
+                await bekle_ki(lambda: g.arac_yanitlari)
+        await asyncio.sleep(0.1)
+    assert g.arac_yanitlari[0].response == {"silindi": "eski.pdf"} and yapilan == [1]
+
+
+async def test_telefondan_kapatilan_izin_kaydedilemezse_soylenir(ac, http, monkeypatch):  # noqa: F811
+    e, tel, basliklar = await ekranla(ac, http, SahteGemini())
+
+    def yaz(*a, **k):
+        raise PermissionError("dosya kullanımda")
+
+    async with http.ws_connect(tel + "/ses", headers=basliklar) as ws:
+        t = Telefon(ws)
+        await t.bekle("bekliyor")
+        e.ac()
+        monkeypatch.setattr(sunucu.kayit, "yaz", yaz)
+        await t.de(tur="ayar", ekran="kapali")
+        assert "kaydedilemedi" in (await t.bekle("hata"))["metin"]
+        assert t.son("ayar")["ayar"] == {"ekran": "acik"} and not e.acik

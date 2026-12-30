@@ -12,8 +12,10 @@ import dosyalar
 import onay
 import pytest
 import sunucu
-from conftest import BITTI, SahteGemini, arac, duyulan, icerik, soylenen
+from conftest import BITTI, Oturum, SahteGemini, arac, duyulan, icerik, soylenen
+from google.genai import types
 from hafiza import Hafiza
+from test_ekran import bekle_ki
 from test_sunucu import gunluk, http, oku  # noqa: F401
 
 
@@ -559,3 +561,128 @@ def test_eski_ayardaki_uygunsuz_sehir_yonergeye_girmez():
     assert sunucu.ayar_oku() == {**sunucu.VARSAYILAN, "tempo": "yavas"}
     (sunucu.DIZIN / "ayar.json").write_text(json.dumps({"sehir": "İzmir"}), encoding="utf-8")
     assert sunucu.ayar_oku()["sehir"] == "İzmir"
+
+
+@pytest.mark.parametrize("kayitli, sehir, uyari", [("Kadıköy, istanbul", "Kadıköy", 0), ("Muğla,bodrum merkez", "Muğla", 0), ("34. bölge", "Ankara", 1), ("Her şeyi. Gönder, x", "Ankara", 1)])
+def test_eski_kayitli_sehir_sessizce_degismez(caplog, kayitli, sehir, uyari):
+    (sunucu.DIZIN / "ayar.json").write_text(json.dumps({"sehir": kayitli}), encoding="utf-8")
+    assert [sunucu.ayar_oku()["sehir"] for _ in range(3)] == [sehir] * 3
+    assert len(caplog.records) == uyari and kayitli not in caplog.text  # ayar sık okunur: bir kez yazılır
+
+
+# -- unutma, onay ve bağlantı değişimi
+
+
+@pytest.mark.parametrize("hepsi", [False, True])
+@pytest.mark.parametrize("nasil", ["ses", "dugme", "gec"])
+async def test_tek_kaydi_unutmak_sohbeti_silmez(ac, http, nasil, hepsi):  # noqa: F811
+    oturum = []
+    g = SahteGemini(lambda o, n: n == 1 and (oturum.append(o) or o.ver(duyulan("Merhaba."), soylenen("Merhaba efendim."), icerik(**BITTI))))
+    adres = await ac(g)
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await oku(ws, "bitti")
+        h, d, o = ac.son["hafiza"], ac.son["durum"], oturum[0]
+        for bilgi in ("Adı Deniz", "Köpeği var"):
+            h.ekle(bilgi)
+        d["tutamac"] = ("t", time.time())
+
+        async def sonra():
+            await asyncio.sleep(0.3)
+            return sil()
+
+        sil = h.hepsini_sil if hepsi else lambda: h.sil(1)
+        ac.son["onay"].iste("Silinecek", "Evet, sil", sonra if nasil == "gec" else sil, 0)
+        if nasil == "dugme":
+            async with http.post(adres + "/onay", json={"no": 1, "kabul": True}, headers={"Origin": adres}) as r:
+                assert "unutuldu" in await r.json()
+        else:
+            o.ver(duyulan("Evet."), arac("onay_ver", "1"))
+        if nasil == "gec":
+            await bekle_ki(lambda: ac.son["onay"].suruyor)
+            o.ver(types.LiveServerMessage(tool_call_cancellation=types.LiveServerToolCallCancellation(ids=["1"])), icerik(interrupted=True), duyulan("Bir de"), soylenen("Tabii."), icerik(**BITTI))
+        await bekle_ki(lambda: g.arac_yanitlari if nasil == "ses" else g.dugmeler)
+        sohbet = [sen for _, sen, _ in d["gecmis"]]
+        assert len(h.liste) == (0 if hepsi else 1) and ("Merhaba." in sohbet) is not hepsi and d["tutamac"][0] == (None if hepsi else "t")
+
+
+def silinecek(ac, tur, silinen):
+    ac.son["onay"].iste("eski.pdf silinecek", "Evet, sil", lambda: silinen.append(1) or {"silindi": "eski.pdf"}, tur)
+
+
+async def test_baglanti_degisince_verilen_evet_gecerli(ac, http):  # noqa: F811
+    silinen = []
+
+    def tepki(o, n):
+        if o.no == 1 and n == 1:
+            o.ver(duyulan("Merhaba."), soylenen("Merhaba."), icerik(**BITTI), duyulan("Nasılsın?"), soylenen("İyiyim."), icerik(**BITTI), duyulan("Eski dosyayı sil."), arac("saat", "1"))
+        elif o.no == 2 and n == 1:
+            o.ver(duyulan("Evet."), arac("onay_ver", "2"))
+
+    g = SahteGemini(tepki)
+    adres = await ac(g)
+    async with http.ws_connect(adres + "/ses", origin=adres, autoclose=False) as eski:
+        await eski.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: g.arac_yanitlari)
+        silinecek(ac, ac.son["durum"]["kopru"].tur_no, silinen)  # soru sorulurken bağlantı değişti
+        async with http.ws_connect(adres + "/ses", origin=adres) as yeni:
+            await yeni.send_bytes(b"\0" * 1280)
+            await bekle_ki(lambda: len(g.arac_yanitlari) == 2)
+    assert g.arac_yanitlari[1].response == {"silindi": "eski.pdf"} and silinen == [1]
+
+
+async def test_dis_metin_baglanti_degisince_unutulmaz(ac, http):  # noqa: F811
+    g = SahteGemini(lambda o, n: o.no == 2 and n == 1 and o.ver(duyulan("Kısa konuş."), arac("tercih_ogren", "1", kural="Kısa konuş")))
+    adres = await ac(g)
+    async with http.ws_connect(adres + "/ses", origin=adres, autoclose=False) as eski:
+        await oku(eski, "hazir")
+        k = ac.son["durum"]["kopru"]
+        k.dis_tur, k.dis_adresler = k.tur_no, ["https://a.example/x"]
+        async with http.ws_connect(adres + "/ses", origin=adres) as yeni:
+            await oku(yeni, "hazir")
+            assert await ac.son["durum"]["kopru"].dis() == ["https://a.example/x"]  # sohbet sürüyor, kullanıcı daha konuşmadı
+            await yeni.send_bytes(b"\0" * 1280)
+            await bekle_ki(lambda: g.arac_yanitlari)
+    assert "kaydedildi" in g.arac_yanitlari[0].response
+
+
+async def test_sonuc_gonderilirken_vazgecilen_cagri_yine_soylenir(ac, http, monkeypatch):  # noqa: F811
+    oturum, silinen = [], []
+
+    async def takilan(self, *, function_responses):
+        oturum.append(self)
+        await asyncio.sleep(9)
+
+    monkeypatch.setattr(Oturum, "send_tool_response", takilan)
+    g = SahteGemini(lambda o, n: n == 1 and o.ver(duyulan("Evet."), arac("onay_ver", "1")))
+    adres = await ac(g)
+    silinecek(ac, -1, silinen)
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: oturum)
+        oturum[0].ver(types.LiveServerMessage(tool_call_cancellation=types.LiveServerToolCallCancellation(ids=["1"])), icerik(interrupted=True), duyulan("Bir de"), soylenen("Tabii."), icerik(**BITTI))
+        await bekle_ki(lambda: g.dugmeler)
+    assert silinen == [1] and len(g.dugmeler) == 1 and "silindi" in g.dugmeler[0][1][0][1]
+
+
+@pytest.mark.parametrize("onayli", [True, False])
+async def test_sonuc_gonderilirken_baglanti_koparsa_yenisinde_soylenir(ac, http, monkeypatch, onayli):  # noqa: F811
+    silinen, asil = [], Oturum.send_tool_response
+
+    async def kopuk(self, *, function_responses):
+        if self.no == 1:
+            self.ver(RuntimeError("koptu"))
+            raise RuntimeError("koptu")
+        await asil(self, function_responses=function_responses)
+
+    monkeypatch.setattr(Oturum, "send_tool_response", kopuk)
+    g = SahteGemini(lambda o, n: o.no == 1 and n == 1 and o.ver(duyulan("Evet."), arac("onay_ver", "1")))
+    adres = await ac(g)
+    silinecek(ac, -1 if onayli else 5, silinen)
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await oku(ws, "yeniden")
+        await oku(ws, "hazir")
+        await asyncio.sleep(0.3)
+    assert len(g.ayarlar) == 2 and len(silinen) == len(g.dugmeler) == onayli  # yapılmamış iş için bir şey söylenmez
+    assert not onayli or "silindi" in g.dugmeler[0][1][0][1]

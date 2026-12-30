@@ -474,3 +474,21 @@ async def test_gercek_pencere_gizli_calisir_ve_geri_gelir(ac, monkeypatch, tmp_p
     finally:
         p.kapat()
         await bekle(lambda: not u.IsWindow(p.h))
+
+
+async def test_yeni_sekme_konusmayi_kesmez_bitince_dinler(ac, sayfa, ayri_dizin):
+    ayri_dizin[sunucu.KASA] = IYI
+    sunucu.ayar_yaz({"uyandirma": "acik"})
+    adres = await ac(SahteGemini(), uyandirici=lambda: type("K", (), {"dinle": lambda self, p: None})())
+    await sayfa.goto(adres)
+    await expect(sayfa.locator("#durum")).to_have_text("“Asistan” demenizi bekliyorum")
+    await sayfa.click("#dugme")
+    await expect(sayfa.locator("#durum")).to_have_text("Dinliyorum")
+    ikinci = await (await sayfa.context.browser.new_context()).new_page()
+    await ikinci.goto(f"{adres}/?anahtar={ac.son['durum']['giris']}")
+    await expect(ikinci.locator("#durum")).to_have_text("Mikrofon kapalı")
+    await asyncio.sleep(1)
+    await expect(sayfa.locator("#durum")).to_have_text("Dinliyorum")
+    await sayfa.click("#dugme")  # konuşma bitti
+    await expect(ikinci.locator("#durum")).to_have_text("“Asistan” demenizi bekliyorum", timeout=9000)
+    await expect(sayfa.locator("#durum")).to_have_text("Mikrofon kapalı")

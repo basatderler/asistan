@@ -1128,3 +1128,100 @@ async def test_onaylanan_is_araya_soz_girince_birakilmaz(ac, http, izinli):  # n
         o.ver(duyulan("Gönderdin mi?"), arac("onay_ver", "4"))
         await bekle_ki(lambda: len(g.arac_yanitlari) == 3)
         assert "zaten" in g.arac_yanitlari[2].response["not"] and a.olan == [("sol", 7, 7)]
+
+
+def soylenenler(g):
+    return [k[2] for k in g.kareler if "Sonuç" in k[2]] + [m for _, turlar in g.dugmeler for _, m in turlar if "Sonuç" in m]
+
+
+@pytest.mark.parametrize("olan", ["söz", "ekran", "görüntü", "yok"])
+async def test_karar_modele_bir_kez_ulasir(ac, http, izinli, monkeypatch, olan):  # noqa: F811
+    """Karar, ekranın görüntüsüyle gönderilmek için beklerken araya bir şey girer."""
+    a, oturum = SahteAygit(), []
+    e, g = Ekran(a), SahteGemini(lambda o, n: n == 1 and oturum.append(o))
+    adres = await ac(g, ekran=e)
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: oturum)
+        e.ac()
+        ac.son["onay"].iste("Gönderilecek", "Gönder", lambda: {"tiklandi": "Gönder"}, 0, ekran=True)
+        if olan == "görüntü":
+            monkeypatch.setattr(a, "goruntu", lambda kalite=80: 1 / 0)
+        is_ = asyncio.create_task(http.post(adres + "/onay", json={"no": 1, "kabul": True}, headers={"Origin": adres}))
+        await bekle_ki(lambda: ac.son["onay"].goster() is None)
+        await asyncio.sleep(0.1)
+        if olan == "söz":
+            oturum[0].ver(duyulan("Bir de"))
+            await asyncio.sleep(1)
+            assert soylenenler(g) == []  # sözü kesilmez
+            oturum[0].ver(soylenen("Tabii."), icerik(**BITTI))
+        elif olan == "ekran":
+            e.kapat()
+        assert (await asyncio.wait_for(is_, 5)).status == 200
+        await bekle_ki(lambda: soylenenler(g))
+        await asyncio.sleep(0.5)
+    assert len(soylenenler(g)) == 1 and "tiklandi" in soylenenler(g)[0]
+
+
+async def test_karar_soylenirken_baglanti_koparsa_yenisinde_soylenir(ac, http, izinli, monkeypatch):  # noqa: F811
+    oturum, kopan, asil = [], [], sunucu.Kopru.kare_ver
+
+    async def kare_ver(self, o, metin, soz_no=None):
+        if metin and "Sonuç" in metin and not kopan:
+            kopan.append(1)
+            o.ver(RuntimeError("koptu"))
+        return await asil(self, o, metin, soz_no)
+
+    async def gonder_():
+        await asyncio.sleep(0.2)
+        return {"tiklandi": "Gönder"}
+
+    monkeypatch.setattr(sunucu.Kopru, "kare_ver", kare_ver)
+    e, g = Ekran(SahteAygit()), SahteGemini(lambda o, n: o.no == 1 and n == 1 and oturum.append(o))
+    adres = await ac(g, ekran=e)
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: oturum)
+        e.ac()
+        ac.son["onay"].iste("Gönderilecek", "Gönder", gonder_, -1, ekran=True)
+        oturum[0].ver(duyulan("Evet."), arac("onay_ver", "1"))
+        await bekle_ki(lambda: ac.son["onay"].suruyor)
+        oturum[0].ver(types.LiveServerMessage(tool_call_cancellation=types.LiveServerToolCallCancellation(ids=["1"])), icerik(interrupted=True), duyulan("Hadi."), soylenen("Hemen."), icerik(**BITTI))
+        await bekle_ki(lambda: kopan and len(g.ayarlar) == 2 and soylenenler(g))
+        await asyncio.sleep(0.5)
+    assert len(soylenenler(g)) == 1
+
+
+# -- izin kapatma kaydedilemezse
+
+
+@pytest.fixture
+def yazilamaz(monkeypatch):
+    def yaz(*a, **k):
+        raise PermissionError("dosya kullanımda")
+
+    return lambda: monkeypatch.setattr(sunucu.kayit, "yaz", yaz)
+
+
+async def test_izin_kaydedilemese_de_ekran_kapanir(ac, http, izinli, yazilamaz):  # noqa: F811
+    e = Ekran(SahteAygit())
+    adres = await ac(SahteGemini(), ekran=e)
+    e.ac()
+    yazilamaz()
+    async with http.post(adres + "/ayar", json={"ekran": "kapali"}, headers={"Origin": adres}) as r:
+        s = await r.json(content_type=None) if r.status == 400 else {}
+    assert not e.acik and "kaydedilemedi" in s.get("hata", "") and s["ayar"]["ekran"] == "acik"
+
+
+@pytest.mark.parametrize("ayar", ["ekran", "ogrenme"])
+async def test_kaydedilemeyen_izin_sayfada_kapali_gorunmez(ac, sayfa, ayri_dizin, izinli, yazilamaz, ayar):  # noqa: F811
+    ayri_dizin[sunucu.KASA] = "x"
+    await sayfa.goto(await ac(SahteGemini(), ekran=Ekran(SahteAygit())))
+    yazilamaz()
+    if ayar == "ogrenme":
+        await sayfa.click("#hafizaac")
+    await expect(sayfa.locator(f"#{ayar}")).to_be_checked()
+    await sayfa.click(f"#{ayar}")
+    await expect(sayfa.locator("#konusma")).to_contain_text("kaydedilemedi")
+    await expect(sayfa.locator(f"#{ayar}")).to_be_checked()
+    assert sunucu.ayar_oku()[ayar] == "acik"

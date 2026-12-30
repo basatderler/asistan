@@ -48,7 +48,7 @@ Hangi tarayıcıyı kullandığın fark etmez: pencere, Windows'un WebView2 bile
   1. Telefonda ve bilgisayarda Tailscale aynı hesapla açık olsun.
   2. Bilgisayardaki pencerede **Telefon bağla**, sonra **Kod al**. Kod 5 dakika ve tek kullanım geçerlidir.
   3. Telefondaki uygulamada adresi ve kodu gir.
-  - Yazarak veya konuşarak iste. Ekran kullanılırken görüntü telefona gelir; basılacak yer basmadan önce işaretlenir, onay düğmeleri de telefonda çıkar. **Durdur** hemen durdurur.
+  - Yazarak veya konuşarak iste. Ekran kullanılırken görüntü telefona gelir; basılacak yer basmadan önce işaretlenir, onay düğmeleri de telefonda çıkar. **Durdur** hemen durdurur. Onayladığın iş, konuşma kapalıyken biterse sonucu telefona yazılır; bağlantı kopuksa yarım dakika içinde bağlanınca.
   - Aynı anda tek yer dinler: telefon bağlanınca bilgisayardaki pencere bırakır, düğmesine basınca geri alır.
   - Telefon kaybolursa **Telefon bağla** penceresinden kaldır.
   - Ekran uyumuşsa veya dizüstünün kapağı kapalıysa Asistan ekranı uyandırır; etkin ekran yoksa RustDesk'in kurduğu sanal ekranı takar, iş bitip telefon ayrılınca çıkarır. Telefon bağlıyken (ekran izni açıksa) bilgisayar uyumaz ve kendiliğinden kilitlenmez.

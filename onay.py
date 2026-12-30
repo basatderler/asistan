@@ -52,6 +52,7 @@ class Onay:
         self.dusme = ""  # neden düştü
         self.suruyor = ""  # onaylanan iş şu an yapılıyorsa neyle onaylandığı, "soz" veya "dugme": bitmeden başkası başlamaz
         self.sonuc: dict = {}  # düğmeyle onaylanan son işin sonucu
+        self.yapilan = 0  # başlatılan onaylı işlerin sayısı
 
     def iste(self, ozet: str, dugme: str, yap: Callable[[], dict | Awaitable[dict]], tur: int, ekran: bool = False) -> dict:
         """`ekran`: iş ekranda yapılacak, ekran kapanınca onay da düşer."""
@@ -97,7 +98,7 @@ class Onay:
         return self._yap(b["yap"], "dugme") if kabul else {"iptal": "Vazgeçildi, hiçbir şey yapılmadı."}
 
     def _yap(self, yap: Callable[[], dict | Awaitable[dict]], neyle: str) -> dict | Awaitable[dict]:
-        self.suruyor = neyle
+        self.suruyor, self.yapilan = neyle, self.yapilan + 1
         try:
             sonuc = yap()
         except Exception:

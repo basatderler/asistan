@@ -28,7 +28,8 @@ BASLIK = "Asistan"
 BIP_ADET, BIP_ARA_SN = 40, 1.0  # yedek alarm sesi yaklaşık bir dakika sürer
 ILETI_ARA_SN = 5  # açılamayan yedek ileti bu arayla yeniden denenir
 BEKLEME = 0x4000  # ASYNCWINDOWPOS: donmuş pencerenin yanıtı beklenmez
-KAPANMA_SN = 5  # önceki çalışmadan kalan pencerenin kapanması en çok bu kadar beklenir
+KAPANMA_SN = 5  # pencerenin kapanması en çok bu kadar beklenir
+ACILMA_SN = 30
 WEBVIEW2 = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 # Görünmezken de sayfa tam hızda çalışsın ve ses, düğmeye basılmadan çalabilsin
 BAYRAKLAR = ("--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows")
@@ -150,11 +151,10 @@ class Pencere(PencereYok):
             if self.h and self.u.IsWindow(self.h):
                 self.gorundu = self.gorunsun and bool(self.u.IsWindowVisible(self.h))  # gösterme isteği sonradan işlenir
                 return False
-        kapandi = self.h is not None and self.gorundu and not self._coktu() and not self._windows_kapaniyor()
-        with self.kilit:
-            if self.h is not None:
-                self.gorunsun = self.kendiliginden = self.gorundu = False
-            self.h = None
+            gorundu = self.gorundu
+            if self.h is not None:  # hemen sıfırlanır: aşağıda beklenirken gelen gösterme isteği yeni pencere içindir
+                self.h, self.gorunsun, self.kendiliginden, self.gorundu = None, False, False, False
+        kapandi = gorundu and not self._coktu() and not self._windows_kapaniyor()
         try:
             if self.surec is None:
                 self._eskiyi_kapat()
@@ -181,7 +181,7 @@ class Pencere(PencereYok):
     def _coktu(self) -> bool:
         """Süreç hatayla mı bitti? Kapatılan pencereninki 0 ile biter."""
         with contextlib.suppress(subprocess.TimeoutExpired):
-            return self.surec is not None and self.surec.wait(5) != 0
+            return self.surec is not None and self.surec.wait(KAPANMA_SN) != 0
         return False
 
     def _eskiyi_kapat(self) -> None:
@@ -211,7 +211,7 @@ class Pencere(PencereYok):
         # Anahtar komut satırında görünmesin diye ortam değişkeniyle geçer
         ortam = {**os.environ, "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": " ".join((*BAYRAKLAR, *self.ek)), "ASISTAN_PENCERE_ANAHTARI": self.giris()}
         self.surec = subprocess.Popen([*program, self.adres, str(self.profil)], env=ortam)
-        son = time.monotonic() + 30
+        son = time.monotonic() + ACILMA_SN
         while time.monotonic() < son:
             if h := self._bul():
                 return h
@@ -292,4 +292,4 @@ class Pencere(PencereYok):
             self.u.PostMessageW(self.h, 0x10, 0, 0)  # WM_CLOSE
         if bekle and self.surec:
             with contextlib.suppress(subprocess.TimeoutExpired):
-                self.surec.wait(5)
+                self.surec.wait(KAPANMA_SN)
