@@ -15,7 +15,7 @@ from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import SplitResult, quote, unquote_plus, urlencode, urlsplit
 
 _uygulamalar: list[tuple[str, str]] = []
 _UYKU = uuid.UUID("238c9fa8-0aad-41ed-83f4-97be242c8f20").bytes_le  # Windows güç ayarlarında "Uyku" bölümü
@@ -223,24 +223,43 @@ def pencere_kapat(ad: str = "", no: int | None = None, hepsi: bool = False, bizi
     return {"hata": f"Henüz kapatılmadı. {neden} Yanıt gelince no ile yeniden çağır.", "secenekler": [{"no": p.h, "baslik": p.baslik[:80]} for p, _ in uyan[:6]]}
 
 
-def site_ac(adres: str) -> dict:
+YOL_UZUN = 40  # bundan uzun yol, sorgu gibi bilgi taşıyabilir
+
+
+def _adres(adres: str) -> tuple[SplitResult, str] | None:
+    """Açılabilecek adres ve alan adı."""
     adres = adres.strip()
     if "://" not in adres:
         adres = "https://" + adres
-    olmaz = {"hata": "Bu adres açılamaz. Yalnızca normal web siteleri açılabilir."}
     try:
         p = urlsplit(adres)
         ev = (p.hostname or "").rstrip(".")
     except ValueError:
-        return olmaz
+        return None
     try:
         ipaddress.ip_address(ev)
-        return olmaz  # çıplak IP adresi: ev ağı veya bu bilgisayar olabilir
+        return None  # çıplak IP adresi: ev ağı veya bu bilgisayar olabilir
     except ValueError:
         pass
     if p.scheme not in ("http", "https") or p.username or not re.fullmatch(r"[\w-]+(\.[\w-]+)+", ev) or ev.endswith((".local", ".localhost", ".internal")):
-        return olmaz
-    return {"tarayiciya_gonderildi": True, "site": ev} if webbrowser.open(p.geturl()) else {"hata": "Tarayıcı açılamadı."}
+        return None
+    return p, ev
+
+
+def tasidigi_bilgi(adres: str, bilinen: list[str]) -> str:
+    """Adres siteye bir bilgi götürüyor mu? Kullanıcıya söylenecek özet. `bilinen`: aramada çıkan adresler sorulmaz."""
+    if not (c := _adres(adres)) or not (c[0].query or c[0].fragment or len(c[0].path) > YOL_UZUN):
+        return ""
+    yer = lambda p, ev: (ev.removeprefix("www."), p.path.rstrip("/"))  # noqa: E731
+    if any(yer(*b) == yer(*c) and c[0].query in ("", b[0].query) and c[0].fragment in ("", b[0].fragment) for b in map(_adres, bilinen) if b):
+        return ""
+    return f"{c[1]} açılacak. Adresteki bilgi: “{unquote_plus(c[0]._replace(scheme='', netloc='').geturl())}”"
+
+
+def site_ac(adres: str) -> dict:
+    if not (c := _adres(adres)):
+        return {"hata": "Bu adres açılamaz. Yalnızca normal web siteleri açılabilir."}
+    return {"tarayiciya_gonderildi": True, "site": c[1]} if webbrowser.open(c[0].geturl()) else {"hata": "Tarayıcı açılamadı."}
 
 
 def mesaj_hazirla(kanal: str, metin: str, kime: str = "", konu: str = "") -> dict:

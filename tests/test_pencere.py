@@ -267,6 +267,20 @@ async def test_onay_dugmesi_ve_hafiza(ac, sayfa, ayri_dizin, tmp_path):
     assert "iptal" in g.dugmeler[0][1][0][1] and "silindi" in g.dugmeler[1][1][0][1]
 
 
+async def test_pencere_onayin_gercek_sonucunu_yazar(ac, sayfa, ayri_dizin):
+    ayri_dizin[sunucu.KASA] = IYI
+    await sayfa.goto(await ac(SahteGemini()))
+    for sonuc, yazi in (
+        ({"yapilmadi": "Ekran bu arada değişti."}, "Ekran bu arada değişti."), ({"hata": "Dosya açık."}, "Dosya açık."), ({"kapandi": ["Hesap"], "kapanmadi": ["fatura.txt"], "yonetici_penceresi": ["Kayıt Defteri"]}, "Kapanmadı: fatura.txt, Kayıt Defteri."),
+        ({"acildi": "belirsiz", "ad": "eski.doc"}, "Açılıp açılmadığı görülemedi."), ({"tiklandi": "Gönder"}, "Yapıldı."),
+    ):  # fmt: skip
+        ac.son["onay"].iste("Denenecek", "Evet", lambda sonuc=sonuc: sonuc, 0)
+        await expect(sayfa.locator("#onay")).to_be_visible()
+        assert "Yapıldı." not in await sayfa.locator("#konusma").inner_text()
+        await sayfa.click("#onayla")
+        await expect(sayfa.locator("#konusma")).to_contain_text(yazi)
+
+
 async def test_soruya_yanit_gelmeden_uyumaz(ac, sayfa, ayri_dizin, monkeypatch):
     """Uyku süresi kullanıcı konuşurken dolabilir: sorduğu soru yanıtsız kalmamalı."""
     ayri_dizin[sunucu.KASA] = IYI

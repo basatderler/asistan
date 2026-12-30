@@ -486,11 +486,18 @@ function onayGoster(onay) {
   if (!$('onay').open) $('onay').showModal();
 }
 
+function onaySonucu(s) {
+  const duran = [...(s.kapanmadi ?? []), ...(s.yonetici_penceresi ?? [])];
+  if (duran.length) return `Kapanmadı: ${duran.join(', ')}.`;
+  if (s.silindi) return `Silindi: ${s.silindi}. ${s.not}`;
+  if (s.unutuldu) return `Unutuldu: ${s.unutuldu}.`;
+  return s.hata ?? s.yapilmadi ?? s.iptal ?? (s.acildi === 'belirsiz' ? 'Açılıp açılmadığı görülemedi.' : 'Yapıldı.');
+}
+
 async function onayKarar(kabul) {
   if (onayNo === null) return;
   const r = await fetch('/onay', { method: 'POST', body: JSON.stringify({ no: onayNo, kabul }) });
-  const s = await r.json();
-  bilgi(s.hata ?? s.iptal ?? (s.silindi ? `Silindi: ${s.silindi}. ${s.not}` : s.unutuldu ? `Unutuldu: ${s.unutuldu}.` : 'Yapıldı.'));
+  bilgi(onaySonucu(await r.json()));
 }
 $('onayla').onclick = () => onayKarar(true);
 $('vazgec').onclick = () => onayKarar(false);

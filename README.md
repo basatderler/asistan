@@ -36,13 +36,14 @@ Hangi tarayıcıyı kullandığın fark etmez: pencere, Windows'un WebView2 bile
   - Alarmı yalnızca sen susturursun: pencere çökerse yenisi açılıp yeniden çalar, hiç açılamazsa alarm Windows'un kendi ileti kutusuyla ve sesle gelir. Asistan tarayıcı sekmesinde açıksa (WebView2 yoksa) sekme ses çıkaramayabilir: 20 saniye içinde kapatmadığın alarm için bu kutu da çıkar.
   - Bilgisayar uykudayken çalmaz, uyanınca çalar. Windows'un uyku ayarı açıksa kurarken bunu söyler.
 - **Ekranı kullandır:** Pencereden “Ekranımı görüp kullanabilsin” seçeneğini aç, sonra "Not Defteri'ne şunu yaz", "bu listede kahveyi işaretle" gibi iste. Ekrana yalnızca sen isteyince bakar; o sırada ekranın çevresi turkuaz olur.
-  - Durdurmak için "dur" de veya iki kez Esc'e bas. "Dur" bu bilgisayarda çevrimdışı da dinlenir. Fareyi veya klavyeyi kullanırsan bekler, bırakınca sürdürür.
-  - Gönder, Sil, Öde, Paylaş gibi düğmelere ve mesaj kutusunda Enter'a basmadan önce "evet" demeni bekler. Şifre kutusuna, komut satırına ve kendi penceresine dokunmaz.
+  - Durdurmak için "dur" de veya iki kez Esc'e bas; bekleyen onay da düşer. "Dur" bu bilgisayarda çevrimdışı da dinlenir. Fareyi veya klavyeyi kullanırsan bekler, bırakınca sürdürür.
+  - Gönder, Sil, Öde, Paylaş gibi düğmelere, mesaj ve ödeme sayfalarındaki kutularda, Gezgin'in kutularında ve Başlat aramasında Enter'a basmadan ve program olabilecek bir dosyayı açmadan önce "evet" demeni bekler. Neyin onaylanacağı baloncukta da yazar. Başlat açıkken düğmeye tıklamak onu kapatır: “evet”i sözle veya telefondan ver. Şifre kutusuna, komut satırına ve kendi penceresine dokunmaz.
   - Ekran görüntüleri Gemini'ye gider, bu bilgisayara kaydedilmez. Ücretsiz anahtarda Google bunları ürünlerini geliştirmek için kullanabilir ve görevliler görebilir: o sırada özel bir şey açık olmasın.
 - **Pencere kapat:** "PowerShell'i kapat", "bu pencereyi kapat". Ekran izni gerekmez, komut satırı dahil her pencerede çalışır ve X'e basmakla aynıdır: kaydedilmemiş iş varsa program yine sorar. Birden çok pencere uyarsa veya bir tarayıcı sekmesinin adı söylenirse önce sorar, "bütün pencereleri kapat" için "evet" bekler.
 - **Tarzını öğret:** "Bundan sonra daha kısa yanıt ver", "site açınca ayrıca tarayıcı açma" gibi düzeltmelerini kural olarak yazar ve sonraki konuşmalarda da uyar.
   - Konuşma bitince günlüğe bakıp yinelenen alışkanlıklarını bulur ve "hep böyle yapayım mı?" diye sorar. Onaylamadığına uymaz.
   - Hepsi pencerede, **Hakkımda bildiklerin** altındadır; oradan silebilir, alışkanlık aramayı kapatabilirsin. Kurallar onay adımlarını kaldıramaz.
+  - Senden sonra araya bir arama sonucu veya ekran görüntüsü girdiyse hafızasını veya kayıtlı şehrini değiştirmeden ve bilgi taşıyan bir adresi açmadan önce "evet" bekler: bir sayfadaki yazı kendini kural yaptıramasın.
 - **Telefondan kullan:** Android uygulaması `android/` klasöründe. Telefon bilgisayara yalnızca Tailscale üzerinden ulaşır, internete kapı açılmaz.
   1. Telefonda ve bilgisayarda Tailscale aynı hesapla açık olsun.
   2. Bilgisayardaki pencerede **Telefon bağla**, sonra **Kod al**. Kod 5 dakika ve tek kullanım geçerlidir.
