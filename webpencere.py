@@ -1,10 +1,11 @@
 """Asistan'ın penceresi: `web/` sayfasını WebView2 ile gösterir. Ayrı bir süreçtir; `pencere.py` açar, gizler ve kapatır.
 
 WebView2 Windows ile gelir, kullanıcının hangi tarayıcıyı kurduğu fark etmez.
-Kullanım: webpencere.py <adres> <profil klasörü>
+Kullanım: webpencere.py <adres> <profil klasörü>, sayfayı bir kez açan anahtar ASISTAN_PENCERE_ANAHTARI ortam değişkeninde
 """
 
 import ctypes
+import os
 import sys
 from pathlib import Path
 
@@ -34,8 +35,9 @@ def hazirla(pencere: webview.Window, adres: str) -> None:
 
 def main() -> None:
     adres, profil = sys.argv[-2:]
+    anahtar = os.environ.pop("ASISTAN_PENCERE_ANAHTARI", "")  # açılan tarayıcı süreçlerine geçmesin
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(KIMLIK)
-    pencere = webview.create_window(BASLIK, adres, width=460, height=760, min_size=(360, 480), hidden=True, background_color=ZEMIN, text_select=True)
+    pencere = webview.create_window(BASLIK, f"{adres}?anahtar={anahtar}", width=460, height=760, min_size=(360, 480), hidden=True, background_color=ZEMIN, text_select=True)
     pencere.events.before_show += lambda: hazirla(pencere, adres)
     webview.start(gui="edgechromium", private_mode=False, storage_path=profil, icon=str(SIMGE))
 

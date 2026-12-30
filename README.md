@@ -57,7 +57,7 @@ Hangi tarayıcıyı kullandığın fark etmez: pencere, Windows'un WebView2 bile
 ## Gizlilik
 
 - Konuşurken sesin, ekranı kullandırırken ekran görüntüleri Google'ın Gemini hizmetine gider. "Asistan" denmesi beklenirken ses bilgisayardan çıkmaz.
-- Ayarlar, hatırlatıcılar, hafıza ve konuşma günlüğü yalnızca bilgisayarında, `%USERPROFILE%\.asistan` klasöründe durur. Gemini anahtarı Windows Kimlik Bilgileri Yöneticisi'ndedir.
+- Ayarlar, hatırlatıcılar, hafıza ve konuşma günlüğü yalnızca bilgisayarında, `%USERPROFILE%\.asistan` klasöründe durur. Gemini anahtarı Windows Kimlik Bilgileri Yöneticisi'ndedir. Pencerenin sayfası yalnızca Asistan'ın kendi açtığı pencerede çalışır; Asistan onu her açılışta değişen, dosyaya yazmadığı rastgele bir anahtarla tanır.
 - “Alışkanlıklarımı bulup önersin” açıkken (başta açıktır) son iki haftanın yazıya dökülmüş konuşmaları, konuşma bitince ara sıra bir kez daha Gemini'ye gider. Kullanılan araçların yalnızca adı eklenir; şifre ve kart numarasına benzeyen sözler ve yanıtlar gönderilmez.
 - Konuşma günlüğüne şifre ve kart numarasına benzeyen sözler `***` olarak, yazdırdığın metinlerin yalnızca uzunluğu yazılır. Günlük 2 MB'ı aşınca iki haftadan eskisi atılır. "Her şeyi unut" deyip onaylarsan hafızayla birlikte günlük de silinir, süren konuşma bırakılıp yenisi başlar.
 - Bozulan bir kayıt dosyası silinmez, aynı klasörde `.bozuk` uzantısıyla saklanır (her dosya için en çok 5 kopya). Ayar dosyası bozulursa ekran izni ve alışkanlık arama, sen yeniden açana kadar kapalı kalır.

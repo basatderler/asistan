@@ -12,7 +12,7 @@ import dosyalar
 import pencere
 import sunucu
 from ada import AdaYok
-from conftest import BITTI, IYI, SahteGemini, arac, duyulan, icerik, ses, soylenen
+from conftest import ANAHTAR, BITTI, IYI, SahteGemini, arac, duyulan, icerik, ses, soylenen
 from pencere import PencereYok
 from playwright.async_api import async_playwright, expect
 
@@ -26,6 +26,7 @@ async def sayfa():
     async with async_playwright() as p:
         t = await p.chromium.launch(channel="chrome", args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required"])
         s = await t.new_page(viewport={"width": 460, "height": 760})
+        await s.context.add_cookies([{"name": sunucu.CEREZ, "value": ANAHTAR, "domain": "127.0.0.1", "path": "/"}])
         s.set_default_timeout(8000)
         s.hatalar = []
         s.on("pageerror", lambda e: s.hatalar.append(str(e)))
@@ -206,7 +207,7 @@ async def test_hatirlatici_silmeyi_baska_site_isteyemez(ac):
     adres = await ac(SahteGemini())
     h = ac.son["hatirlaticilar"]
     h.kur("Uyan", tekrar="her_gun", saat="07:00")
-    async with aiohttp.ClientSession() as http:
+    async with aiohttp.ClientSession(cookies={sunucu.CEREZ: ANAHTAR}) as http:
         for basliklar in ({"Origin": "http://kotu.site"}, {}):
             async with http.post(adres + "/hatirlatici", json={"no": 1, "islem": "sil"}, headers=basliklar) as r:
                 assert r.status == 403 and len(h.liste) == 1
@@ -371,7 +372,7 @@ async def test_iki_pencere_mikrofon_icin_kavga_etmez(ac, sayfa, ayri_dizin):
     await sayfa.goto(adres)
     await expect(sayfa.locator("#durum")).to_have_text("“Asistan” demenizi bekliyorum")
     ikinci = await (await sayfa.context.browser.new_context()).new_page()
-    await ikinci.goto(adres)
+    await ikinci.goto(f"{adres}/?anahtar={ac.son['durum']['giris']}")
     await expect(ikinci.locator("#durum")).to_have_text("“Asistan” demenizi bekliyorum")
     await expect(sayfa.locator("#durum")).to_have_text("Mikrofon kapalı")
     await asyncio.sleep(5)
@@ -403,8 +404,17 @@ def test_webview2_yoksa_tarayicida_acilir(monkeypatch, tmp_path):
     monkeypatch.setattr(pencere.Pencere, "_ac", ASIL_AC)
     monkeypatch.setattr(pencere, "webview2_var", lambda: False)
     monkeypatch.setattr(pencere.webbrowser, "open", acilan.append)
-    p = pencere.Pencere("http://127.0.0.1:1/", tmp_path / "web")
-    assert not p.bak() and not p.bak() and p.tarayicida and acilan == ["http://127.0.0.1:1/"]
+    p, adres = pencere.Pencere("http://127.0.0.1:1/", tmp_path / "web", giris=lambda: "gizli"), "http://127.0.0.1:1/?anahtar=gizli"
+    p.goster()  # program açılırken
+    assert acilan == [] and not p.bak() and not p.bak() and p.tarayicida and acilan == [adres]
+    p.goster()  # sekmesini kapatan kullanıcı kısayolla geri döner
+    p.goster(kendiliginden=True)  # alarm: açık sayfa yok
+    assert acilan == [adres] * 3
+    p.bagli = lambda: True
+    p.goster(kendiliginden=True)  # alarmı açık olan sayfa çalar
+    p.birak()
+    p.gizle()
+    assert acilan == [adres] * 3
 
 
 @pytest.mark.skipif(not pencere.webview2_var(), reason="WebView2 kurulu değil")
@@ -415,7 +425,7 @@ async def test_gercek_pencere_gizli_calisir_ve_geri_gelir(ac, monkeypatch, tmp_p
     duyulan_ses = []
     adres = await ac(SahteGemini(), uyandirici=lambda: type("K", (), {"dinle": lambda self, p: duyulan_ses.append(p)})())
     bagli = ac.son["durum"]["pencereler"]
-    p = pencere.Pencere(adres + "/", tmp_path / "web", ("--use-fake-device-for-media-stream", "--mute-audio"))
+    p = pencere.Pencere(adres + "/", tmp_path / "web", ("--use-fake-device-for-media-stream", "--mute-audio"), lambda: ac.son["durum"]["giris"])
     u = p.u
 
     async def bekle(kosul):

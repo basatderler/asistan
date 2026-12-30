@@ -11,10 +11,13 @@ import asyncio
 import collections
 import contextlib
 import ctypes
+import hmac
+import http.client
 import json
 import logging
 import os
 import re
+import secrets
 import socket
 import sys
 import threading
@@ -75,6 +78,15 @@ KILIT_ARA_SN = 3
 YAYIN_KOPUK_SN = 8  # telefon bu kadar süre görüntü alamazsa iş durur: göremediğini durduramaz
 YEDEK_SN = 20  # alarm çalarken bu kadar süre açık sayfa yoksa Windows iletisi çıkar
 GUNLUK_SINIR = 2_000_000  # konuşma günlüğü bundan büyükse, alışkanlık ararken okunmayan eski kısmı atılır
+KAPI_DENEME = 5  # Asistan kapanırken yeniden açılırsa kapının boşalması bu kadar kez beklenir
+KAPI_YANIT_SN = 5
+CEREZ = "asistan-pencere"
+# Kurulumdaki --kapat ile çalışan Asistan farklı sürümler olabilir, anahtarı bilmeyen de kapatabilmeli. İkisi de kullanıcının bilgisini vermez, onay veremez
+ANAHTARSIZ = ("/goster", "/kapat")
+IZINSIZ = """<!doctype html>
+<html lang="tr"><meta charset="utf-8"><title>Asistan</title>
+<body style="margin:0;height:100vh;display:grid;place-content:center;padding:24px;box-sizing:border-box;background:#101214;color:#eceff1;font:16px/1.5 'Segoe UI',system-ui,sans-serif;text-align:center">
+<p>Bu sayfa yalnızca Asistan’ın kendi penceresinde çalışır.<br>Pencereyi açmak için Asistan kısayolunu kullanın.</p>"""
 
 log = logging.getLogger("asistan")
 
@@ -558,7 +570,9 @@ class Kopru:
             girdi = await asyncio.wrap_future(a["ekran"].havuz.submit(a["ekran"].pikselden, girdi))
         ortam = araclar.Ortam(ayar["sehir"], a["hatirlaticilar"], lambda yeni: self.ayar_degistir(oturum, yeni), a["hafiza"], a["onay"], a["dosyalar"], self.tur_no, self.son_soz, a["pencere"], a["ekran"], ayar["ekran"] == "acik", next((s for _, s, _ in reversed(a["durum"]["gecmis"]) if s), ""), self.soru())
         await self.onizle(cagri.name, girdi)
-        if cagri.name == "ekran_ac" and (self.esc_kilidi or DUR.fullmatch(bilgisayar.sade(self.sen))):
+        if cagri.name == "ekran_ac" and a["pencere"].tarayicida:  # onay düğmesi sıradan bir sekmede: `bizim` onu tanımaz
+            sonuc = {"hata": "Ekranı kullanabilmem için Windows'un WebView2 bileşeni gerekiyor, bu bilgisayarda kurulu değil. Kullanıcıya bunu ve Microsoft'un sitesinden kurup Asistan'ı yeniden başlatabileceğini söyle."}
+        elif cagri.name == "ekran_ac" and (self.esc_kilidi or DUR.fullmatch(bilgisayar.sade(self.sen))):
             sonuc = {"hata": "Kullanıcı durdurdu. Yeniden istemeden ekranı açma."}
         else:
             self.acilan += (acar := cagri.name in araclar.ACAN)
@@ -995,13 +1009,22 @@ class TelefonKoprusu(Kopru):
 
 @web.middleware
 async def yalniz_pencere(istek: web.Request, handler):
-    """Başka bir web sitesi bu bilgisayardaki asistana bağlanamasın."""
+    """Yalnızca Asistan'ın kendi penceresi bağlanabilsin."""
     izinli = {f"127.0.0.1:{istek.app['kapi']}", f"localhost:{istek.app['kapi']}"}
     kaynak = istek.headers.get("Origin")
     yazan = istek.method != "GET" or istek.path == "/ses"
     if istek.host not in izinli or (kaynak or yazan) and (kaynak or "").removeprefix("http://") not in izinli:
         raise web.HTTPForbidden(text="Yalnızca asistan penceresi bağlanabilir.")
-    yanit = await handler(istek)
+    anahtar, durum_ = istek.app["pencere_anahtari"], istek.app["durum"]
+    ayni = lambda gelen, asil: hmac.compare_digest(gelen.encode(errors="replace"), asil.encode())  # noqa: E731
+    if istek.path == "/" and ayni(istek.query.get("anahtar", ""), durum_["giris"]):
+        durum_["giris"] = secrets.token_urlsafe(32)  # tek kullanımlık: tarayıcı, açtığı adresi geçmişine yazar
+        yanit = web.Response(status=303, headers={"Location": "/"})
+        yanit.set_cookie(CEREZ, anahtar, httponly=True, samesite="Strict")
+    elif istek.path in ANAHTARSIZ or ayni(istek.cookies.get(CEREZ, ""), anahtar):
+        yanit = await handler(istek)
+    else:
+        yanit = web.Response(status=403, text=IZINSIZ, content_type="text/html")
     if not yanit.prepared:
         yanit.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
         yanit.headers["Cache-Control"] = "no-store"
@@ -1141,7 +1164,9 @@ async def onay_islem(istek: web.Request) -> web.Response:
 
 
 async def pencere_goster(istek: web.Request) -> web.Response:
-    await asyncio.to_thread(istek.app["pencere"].goster)
+    pencere = istek.app["pencere"]
+    if not (pencere.tarayicida and CEREZ in istek.cookies):  # tarayıcıdaki sayfanın kendi isteği yeni sekme açmasın: o da bir yenisini açardı
+        await asyncio.to_thread(pencere.goster)
     return web.json_response({"tamam": True})
 
 
@@ -1363,11 +1388,12 @@ def uygulama(baglan=gemini_baglan, dene=anahtar_dene, kapi: int = KAPI, uyandiri
     app = web.Application(middlewares=[yalniz_pencere], client_max_size=64 * 1024)
     app["baglan"], app["anahtar_dene"], app["kapi"], app["ada"] = baglan, dene, kapi, ada or AdaYok()
     app["pencere"], app["cik"], app["ekran"] = pencere or PencereYok(), asyncio.Event(), ekran or EkranYok()
+    app["pencere_anahtari"] = secrets.token_urlsafe(32)  # her açılışta yeni, yalnızca bellekte: onayı kullanıcıdan başkası veremesin
     app["ada"].ekranda = lambda: app["ekran"].acik
     app["uyandirici"], app["uyandirma_var"] = uyandirici or uyandirici_kur, lambda: bool(uyandirici) or uyandirma.var_mi(model_dizini())
     app["durdurucu"] = durdurucu or durdurucu_kur
     app["yakin"] = YakinSes()
-    app["durum"] = {"tutamac": (None, 0.0), "pencereler": set(), "kisayol": False, "gecmis": deque(maxlen=12), "arka": set()}
+    app["durum"] = {"giris": secrets.token_urlsafe(32), "tutamac": (None, 0.0), "pencereler": set(), "kisayol": False, "gecmis": deque(maxlen=12), "arka": set()}
 
     def yay() -> None:
         app["ada"].tut = app["onay"].goster() is not None
@@ -1429,6 +1455,24 @@ def acik_olana(yol: str) -> dict:
         return json.load(yanit)
 
 
+def kapida_kim() -> str:
+    """Kapıyı tutan: "asistan", "baska", "yanitsiz" ya da "kapandi". Pencereyi göstermeden bakar; önceki sürümü de sayfasının başlığından tanır."""
+    try:
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", KAPI, timeout=KAPI_YANIT_SN)) as b:
+            b.request("GET", "/")
+            return "asistan" if b"<title>Asistan</title>" in b.getresponse().read(4096) else "baska"
+    except TimeoutError:
+        return "yanitsiz"
+    except ConnectionError:
+        return "kapandi"
+    except (OSError, http.client.HTTPException):
+        return "baska"
+
+
+def uyar(metin: str) -> None:
+    ctypes.windll.user32.MessageBoxW(None, metin, "Asistan", 0x30 | 0x10000)  # ICONWARNING | SETFOREGROUND
+
+
 def pencere_iste() -> None:
     """Asistan zaten açıkken kısayola yeniden basıldı: açık olan, penceresini göstersin."""
     if sys.platform == "win32":
@@ -1480,20 +1524,40 @@ async def pencereyi_koru(app: web.Application) -> None:
     await asyncio.to_thread(pencere.kapat, True)
 
 
-async def calistir(kucuk: bool = False) -> None:
-    pencere = Pencere(f"http://127.0.0.1:{KAPI}/", DIZIN / "pencere-web")
-    ekran = Ekran(Windows(), pencere.bizim, pencere.gizle) if sys.platform == "win32" else None
-    app = uygulama(ada=Ada(pencere.goster), pencere=pencere, ekran=ekran)
-    kosucu = web.AppRunner(app, access_log=None, shutdown_timeout=2)
-    await kosucu.setup()
-    try:
-        await web.TCPSite(kosucu, "127.0.0.1", KAPI).start()
-    except OSError:
+async def kapiyi_al(kucuk: bool) -> socket.socket | None:
+    """Pencerenin kapısını ayırır. Doluysa açık olan Asistan'ın penceresini gösterir veya kullanıcıyı uyarır."""
+    for _ in range(KAPI_DENEME):
+        try:
+            return socket.create_server(("127.0.0.1", KAPI))
+        except OSError as e:
+            hata, kim = e, await asyncio.to_thread(kapida_kim)
+        if kim != "kapandi":
+            break
+        await asyncio.sleep(0.3)
+    if kim == "asistan":
         log.info("Asistan zaten açık")
         if not kucuk:
             await asyncio.to_thread(pencere_iste)
-        await kosucu.cleanup()
+        return None
+    log.error("Asistan açılamadı, %d numaralı kapı kullanılamıyor (%s): %s", KAPI, kim, hata)
+    if kim == "yanitsiz":
+        metin = "Asistan zaten açık görünüyor ama yanıt vermiyor.\n\nBiraz bekleyip yeniden deneyin. Olmazsa bilgisayarı yeniden başlatın."
+    else:
+        metin = f"Asistan açılamadı: {KAPI} numaralı kapıyı başka bir program kullanıyor olabilir.\n\nO programı kapatın veya bilgisayarı yeniden başlatın, sonra Asistan'ı yeniden açın."
+    await asyncio.to_thread(uyar, metin)
+    return None
+
+
+async def calistir(kucuk: bool = False) -> None:
+    if not (kapi := await kapiyi_al(kucuk)):
         return
+    pencere = Pencere(f"http://127.0.0.1:{KAPI}/", DIZIN / "pencere-web")
+    ekran = Ekran(Windows(), pencere.bizim, pencere.gizle) if sys.platform == "win32" else None
+    app = uygulama(ada=Ada(pencere.goster), pencere=pencere, ekran=ekran)
+    pencere.giris, pencere.bagli = lambda: app["durum"]["giris"], lambda: bool(app["durum"]["pencereler"])
+    kosucu = web.AppRunner(app, access_log=None, shutdown_timeout=2)
+    await kosucu.setup()
+    await web.SockSite(kosucu, kapi).start()
     kisayolu_dinle(app, asyncio.get_running_loop())
     esc_ile_durunca(app, asyncio.get_running_loop())
     asyncio.get_running_loop().run_in_executor(None, bilgisayar.uygulamalar)  # ilk "aç" beklemesin
