@@ -17,6 +17,7 @@ import sunucu
 from aliskanlik import Aliskanlik, sozler
 from conftest import BITTI, SahteGemini, arac, duyulan, icerik, soylenen
 from ekran import EkranYok
+from google.genai import types
 from hafiza import Hafiza
 from hatirlatici import Hatirlaticilar
 from telefon import Telefonlar
@@ -155,9 +156,9 @@ def test_yazarken_kisa_kilit_beklenir(tmp_path, islem):
     assert ("İzmir" if islem == "ayar" else "Çay") in yol.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("ad, g", [("hatirlatici_kur", {"metin": "Çay", "dakika_sonra": 5}), ("hatirlatici_sil", {"no": 2}), ("hatirlatici_sil", {}), ("ertele", {}), ("aklinda_tut", {"bilgi": "Çayı şekersiz"}), ("unut", {"no": 1})])
+@pytest.mark.parametrize("ad, g", [("hatirlatici_kur", {"metin": "Çay", "dakika_sonra": 5}), ("hatirlatici_sil", {"no": 2}), ("aklinda_tut", {"bilgi": "Çayı şekersiz"}), ("aklinda_tut", {"bilgi": "Adı Ege", "yerine": 1}), ("unut", {"no": 1})])
 async def test_yazilamayan_degisiklik_yapildi_denmez(ortam, tmp_path, ad, g):
-    """Bellek ile disk ayrışırsa program yeniden açılınca silinen geri gelir, kurulan yok olur."""
+    """Bellek ile disk ayrışırsa program yeniden açılınca silinen geri gelir, kurulan yok olur. Çalanı susturmak ayrıdır: test_alarm.py."""
     h = ortam.hatirlaticilar
     h.kur("Uyan", dakika_sonra=1)
     h.kur("İlaç", dakika_sonra=9)
@@ -166,14 +167,56 @@ async def test_yazilamayan_degisiklik_yapildi_denmez(ortam, tmp_path, ad, g):
     h._kaydet()
     onceki, bilinen = json_oku(h.yol), json_oku(ortam.hafiza.yol)
     with tutulan(h.yol, OKUNUR), tutulan(ortam.hafiza.yol, OKUNUR):
-        if ad == "ertele":
-            with pytest.raises(OSError):
-                h.ertele(1)
-        else:
-            assert "hata" in await araclar.calistir(ad, g, ortam)
+        assert "hata" in await araclar.calistir(ad, g, ortam)
         assert h.liste == onceki == json_oku(h.yol) and ortam.hafiza.liste == bilinen == json_oku(ortam.hafiza.yol)
-    if ad != "ertele":
-        assert "hata" not in await araclar.calistir(ad, g, ortam)
+    assert "hata" not in await araclar.calistir(ad, g, ortam)
+
+
+# -- bozuk dosyanın yedeği
+
+
+def test_ikinci_bozulma_ilk_yedegi_ezmez(tmp_path):
+    yol = tmp_path / "h.json"
+    icerik_ = [json.dumps([{**ALARM, "metin": f"Uyan {i}"}])[:-1] for i in range(9)]
+    for ham in icerik_[:2]:
+        yol.write_text(ham, encoding="utf-8")
+        assert Hatirlaticilar(yol).liste == []
+    assert [y.read_text(encoding="utf-8") for y in sorted(tmp_path.glob("h.json.bozuk*"))] == icerik_[:2]
+    yarim = json.dumps([ALARM, 5])
+    yol.write_text(yarim, encoding="utf-8")
+    for _ in range(4):  # yeniden kaydedilene kadar her açılışta aynı dosya okunur: yer kaplamasın
+        assert len(Hatirlaticilar(yol).liste) == 1
+    yedekler = [y.read_text(encoding="utf-8") for y in sorted(tmp_path.glob("h.json.bozuk*"))]
+    assert yedekler == [*icerik_[:2], yarim]
+    for ham in icerik_[2:]:
+        yol.write_text(ham, encoding="utf-8")
+        Hatirlaticilar(yol)
+    yedekler = [y.read_text(encoding="utf-8") for y in sorted(tmp_path.glob("h.json.bozuk*"))]
+    assert len(yedekler) <= 5 and yedekler[:3] == [*icerik_[:2], yarim] and yedekler[-1] == icerik_[-1]
+
+
+def test_herhangi_bir_yedek_izinleri_kapali_tutar(tmp_path):
+    for i in range(2):
+        for ad in ("ayar.json", "aliskanlik.json"):
+            (tmp_path / ad).write_text('{"basla' + str(i), encoding="utf-8")
+        assert sunucu.ayar_oku()["ogrenme"] == "kapali"
+        Aliskanlik(tmp_path, Hafiza(tmp_path / "h.json"), None)
+    for ad in ("ayar.json", "aliskanlik.json"):
+        (tmp_path / f"{ad}.bozuk").unlink()  # kullanıcı yalnızca birini sildi
+    assert sunucu.ayar_oku()["ogrenme"] == "kapali" and Aliskanlik(tmp_path, Hafiza(tmp_path / "h.json"), None).durum
+
+
+def test_unutunca_butun_yedekler_ve_yarim_kalan_gunluk_silinir(tmp_path):
+    for i in range(3):
+        (tmp_path / "hafiza.json").write_text(f'[{{"bilgi": "Fındık {i}"', encoding="utf-8")
+        h = Hafiza(tmp_path / "hafiza.json")
+    Aliskanlik(tmp_path, h, None)
+    sunucu.gunluk(sen="Fındık hasta")
+    (tmp_path / "konusma.yeni").write_text("Fındık hasta", encoding="utf-8")  # ayıklarken elektrik kesildi
+    with tutulan(tmp_path / "konusma.yeni", OKUNUR):
+        assert "silinemedi" in h.hepsini_sil()["unutuldu"] and h.gunluk.exists()  # günlük en son silinir: o yoksa yeniden istenemez
+    assert "silinemedi" not in h.hepsini_sil()["unutuldu"]
+    assert not any("Fındık" in y.read_text(encoding="utf-8") for y in tmp_path.glob("*.*") if y.is_file())
 
 
 async def test_konusma_biterken_yazilamayan_sayac_uyandirmayi_kapatmaz(ac, http):  # noqa: F811
@@ -427,6 +470,102 @@ async def test_hafiza_bosken_de_konusmalar_unutulur(ortam, tmp_path):
         assert "silinemedi" in ortam.onay.sozle("evet", 1)["unutuldu"]  # pencere de bunu gösterir
     await araclar.calistir("unut", {"hepsi": True}, ortam)
     assert "silinemedi" not in str(ortam.onay.sozle("evet", 1)) and gunluk() == []
+
+
+def tutamac(ad: str) -> types.LiveServerMessage:
+    return types.LiveServerMessage(session_resumption_update=types.LiveServerSessionResumptionUpdate(resumable=True, new_handle=ad))
+
+
+@pytest.mark.parametrize("nasil", ["sesle", "düğmeyle"])
+async def test_unutunca_suren_konusma_da_unutulur(ac, http, tmp_path, nasil):  # noqa: F811
+    """Google'daki oturum ve son sözler bırakılır; önce "unuttum" denir. Yanıt, onayın verildiği tur kapandıktan sonra gelebiliyor."""
+    (tmp_path / "hafiza.json").write_text(json.dumps([{**BILGI, "bilgi": "Köpeğinin adı Fındık"}]), encoding="utf-8")
+
+    def tepki(o, n):
+        if o.no == 1:
+            o.ver(*{
+                1: (tutamac("eski"), duyulan("Fındık hasta."), soylenen("Geçmiş olsun."), icerik(**BITTI)),
+                2: (duyulan("Her şeyi unut."), arac("unut", "1", hepsi=True)),
+                3: (soylenen("Fındık dahil hepsi silinsin mi?"), icerik(**BITTI)),
+                4: (duyulan("Evet."), arac("onay_ver", "2")) if nasil == "sesle" else (),
+                5: (icerik(**BITTI),),
+                6: (tutamac("yeni"), soylenen("Fındık dahil hepsini unuttum."), icerik(**BITTI)),
+            }.get(n, ()))  # fmt: skip
+        elif n == 1:
+            o.ver(duyulan("Selam."), soylenen("Buyurun."), icerik(**BITTI))
+
+    g = SahteGemini(tepki)
+    adres = await ac(g)
+    durum = ac.son["durum"]
+    async with http.ws_connect(adres + "/ses", origin=adres) as ws:
+        await ws.send_bytes(b"\0" * 1280)
+        await oku(ws, "bitti")
+        await ws.send_bytes(b"\0" * 1280)
+        await bekle_ki(lambda: len(g.arac_yanitlari) == 1)
+        await ws.send_bytes(b"\0" * 1280)
+        await oku(ws, "bitti")
+        assert len(durum["gecmis"]) == 2 and durum["tutamac"][0] == "eski"
+        await ws.send_bytes(b"\0" * 1280)
+        if nasil == "sesle":
+            await bekle_ki(lambda: len(g.arac_yanitlari) == 2)
+        else:
+            async with http.post(adres + "/onay", json={"no": 1, "kabul": True}, headers={"Origin": adres}) as r:
+                assert "unutuldu" in await r.json()
+        assert not durum["gecmis"] and durum["tutamac"][0] is None
+        await ws.send_bytes(b"\0" * 1280)
+        await oku(ws, "bitti")
+        await asyncio.sleep(0.2)
+        assert len(g.ayarlar) == 1  # daha söylemedi
+        await ws.send_bytes(b"\0" * 1280)
+        olaylar, _ = await oku(ws, "bitti")
+        assert "unuttum" in str(olaylar)
+        await bekle_ki(lambda: len(g.ayarlar) == 2)
+        await asyncio.sleep(0.2)
+        await ws.send_bytes(b"\0" * 1280)  # yeni oturumda konuşma ve günlük olağan hâline döner
+        olaylar, _ = await oku(ws, "bitti")
+        assert durum["gecmis"][-1][1:] == ("Selam.", "Buyurun.") and gunluk()[-1]["sen"] == "Selam."
+    assert g.ayarlar[1].session_resumption.handle is None and "Fındık" not in g.ayarlar[1].system_instruction
+    assert g.gecmis == [] and "Fındık" not in str(durum["gecmis"]) and durum["tutamac"][0] is None
+    assert not any("Fındık" in y.read_text(encoding="utf-8") for y in tmp_path.glob("*.*") if y.is_file())
+
+
+async def test_konusma_yokken_unutunca_son_sozler_de_silinir(ac):
+    await ac(SahteGemini())
+    app = ac.son
+    app["hafiza"].ekle("Köpeğinin adı Fındık")
+    app["durum"]["gecmis"].append((time.time(), "Fındık hasta", ""))
+    app["durum"]["tutamac"] = ("eski", time.time())
+    ortam = araclar.Ortam("Ankara", app["hatirlaticilar"], None, app["hafiza"], app["onay"], None, 0, None)
+    assert "unutuldu" in await araclar.calistir("unut", {"no": 1}, ortam) and app["durum"]["gecmis"]  # tek bilgi: konuşma sürer
+    sunucu.gunluk(sen="Selam")
+    await araclar.calistir("unut", {"hepsi": True}, ortam)
+    await sunucu.onay_karari(app, app["onay"].goster()["no"], True)
+    assert not app["durum"]["gecmis"] and app["durum"]["tutamac"][0] is None
+
+
+# -- telefon
+
+
+async def test_telefon_kaydi_okunamazken_telefon_silinmez(ac, http, tmp_path):  # noqa: F811
+    """401 alan telefon eşleşmesini siler."""
+    (tmp_path / "telefon.json").write_text(json.dumps([TELEFON]), encoding="utf-8")
+    acilan = []
+    tailscale = type("T", (), {"ac": lambda self, kapi: acilan.append(kapi) or "100.64.0.1", "kapat": lambda self, kapi: acilan.append(-kapi)})()
+    with tutulan(tmp_path / "telefon.json", KAPALI):
+        adres = await ac(SahteGemini(), tailscale=tailscale)
+        app = ac.son
+        for g in ({"islem": "kod"}, {"islem": "sil", "no": 1}):
+            async with http.post(adres + "/telefon", json=g, headers={"Origin": adres}) as r:
+                assert r.status == 400 and "okunamıyor" in (await r.json())["hata"]
+        assert acilan == [] and not app["durum"].get("telefon_kosucu") and not app["telefonlar"].kod
+        await sunucu.telefonu_dinle(app)
+        tel = f"http://127.0.0.1:{app['telefon_kapisi']}"
+        app["telefonlar"].kod_uret()
+        assert (await http.get(tel + "/ses", headers={"Authorization": "Bearer x"})).status == 503
+        async with http.post(tel + "/esle", json={"kod": app["telefonlar"].kod, "ad": "Yeni"}) as r:
+            assert r.status == 503 and (await r.json())["hata"] and app["telefonlar"].kod  # kod harcanmaz
+    await bekle_ki(lambda: app["telefonlar"].liste)
+    assert (await http.get(tel + "/ses", headers={"Authorization": "Bearer x"})).status == 401
 
 
 # -- döviz

@@ -430,10 +430,12 @@ async def test_gercek_pencere_gizli_calisir_ve_geri_gelir(ac, monkeypatch, tmp_p
         await bekle(lambda: len(duyulan_ses) > 25)  # mikrofon izni sorulmadan verildi, görünmezken de dinliyor
         assert ilk and not u.IsWindowVisible(ilk)
         p.goster()
+        await bekle(lambda: u.IsWindowVisible(ilk))  # gösterme isteği pencerenin yanıtını beklemez
         r = pencere.w.RECT()
         assert u.IsWindowVisible(ilk) and u.GetWindowRect(ilk, pencere.ctypes.byref(r)) and r.left >= 0 and r.top >= 0
         p.goster(kendiliginden=True)
         p.birak()
+        await asyncio.sleep(0.3)
         assert u.IsWindowVisible(ilk)  # kullanıcının açtığı pencereyi alarm gizlemez
         p.kapat()
         await bekle(lambda: not u.IsWindow(ilk))
@@ -441,9 +443,9 @@ async def test_gercek_pencere_gizli_calisir_ve_geri_gelir(ac, monkeypatch, tmp_p
         assert p.h and p.h != ilk and not u.IsWindowVisible(p.h)
         await bekle(lambda: bagli)
         p.goster(kendiliginden=True)
-        assert u.IsWindowVisible(p.h)
+        await bekle(lambda: u.IsWindowVisible(p.h))
         p.birak()
-        assert not u.IsWindowVisible(p.h)
+        await bekle(lambda: not u.IsWindowVisible(p.h))
         assert pencere.Pencere(adres, tmp_path / "baska")._bul() is None  # başka profilin penceresine dokunmaz
     finally:
         p.kapat()

@@ -33,7 +33,7 @@ Hangi tarayıcıyı kullandığın fark etmez: pencere, Windows'un WebView2 bile
 - **Ada:** Soldaki turkuaz nokta "Asistan" denmesini beklediğini gösterir. Dinlerken renkler salınır, duyduğu söz ve cevabı adanın altındaki baloncukta çıkar. Baloncuğa sol tık pencereyi açar, sağ tık baloncuğu kapatır.
 - **Pencere:** "Pencereni aç" de, baloncuğa tıkla veya kısayola bas. Pencereyi kapatınca program durmaz: mikrofon pencerede olduğu için yerine görünmez bir pencere açılır. Alarm çalınca pencere kendiliğinden gelir.
 - **Hatırlat:** "10 dakika sonra çayı hatırlat", "hafta içi her sabah 7'de uyandır", "her ayın 15'inde kirayı hatırlat" de. Tekrarlayan, susturulunca sonraki zamanında yine çalar; tamamen kaldırmak için "bunu bir daha çalma" de veya penceredeki **Hatırlatıcılar** listesinden sil.
-  - Alarmı yalnızca sen susturursun: pencere çökerse yenisi açılıp yeniden çalar, hiç açılamazsa alarm Windows'un kendi ileti kutusuyla ve sesle gelir.
+  - Alarmı yalnızca sen susturursun: pencere çökerse yenisi açılıp yeniden çalar, hiç açılamazsa alarm Windows'un kendi ileti kutusuyla ve sesle gelir. Asistan tarayıcı sekmesinde açıksa (WebView2 yoksa) sekme ses çıkaramayabilir: 20 saniye içinde kapatmadığın alarm için bu kutu da çıkar.
   - Bilgisayar uykudayken çalmaz, uyanınca çalar. Windows'un uyku ayarı açıksa kurarken bunu söyler.
 - **Ekranı kullandır:** Pencereden “Ekranımı görüp kullanabilsin” seçeneğini aç, sonra "Not Defteri'ne şunu yaz", "bu listede kahveyi işaretle" gibi iste. Ekrana yalnızca sen isteyince bakar; o sırada ekranın çevresi turkuaz olur.
   - Durdurmak için "dur" de veya iki kez Esc'e bas. "Dur" bu bilgisayarda çevrimdışı da dinlenir. Fareyi veya klavyeyi kullanırsan bekler, bırakınca sürdürür.
@@ -59,8 +59,8 @@ Hangi tarayıcıyı kullandığın fark etmez: pencere, Windows'un WebView2 bile
 - Konuşurken sesin, ekranı kullandırırken ekran görüntüleri Google'ın Gemini hizmetine gider. "Asistan" denmesi beklenirken ses bilgisayardan çıkmaz.
 - Ayarlar, hatırlatıcılar, hafıza ve konuşma günlüğü yalnızca bilgisayarında, `%USERPROFILE%\.asistan` klasöründe durur. Gemini anahtarı Windows Kimlik Bilgileri Yöneticisi'ndedir.
 - “Alışkanlıklarımı bulup önersin” açıkken (başta açıktır) son iki haftanın yazıya dökülmüş konuşmaları, konuşma bitince ara sıra bir kez daha Gemini'ye gider. Kullanılan araçların yalnızca adı eklenir; şifre ve kart numarasına benzeyen sözler ve yanıtlar gönderilmez.
-- Konuşma günlüğüne şifre ve kart numarasına benzeyen sözler `***` olarak, yazdırdığın metinlerin yalnızca uzunluğu yazılır. Günlük 2 MB'ı aşınca iki haftadan eskisi atılır. "Her şeyi unut" deyip onaylarsan hafızayla birlikte günlük de silinir.
-- Bozulan bir kayıt dosyası silinmez, aynı klasörde `.bozuk` uzantısıyla saklanır. Ayar dosyası bozulursa ekran izni ve alışkanlık arama, sen yeniden açana kadar kapalı kalır.
+- Konuşma günlüğüne şifre ve kart numarasına benzeyen sözler `***` olarak, yazdırdığın metinlerin yalnızca uzunluğu yazılır. Günlük 2 MB'ı aşınca iki haftadan eskisi atılır. "Her şeyi unut" deyip onaylarsan hafızayla birlikte günlük de silinir, süren konuşma bırakılıp yenisi başlar.
+- Bozulan bir kayıt dosyası silinmez, aynı klasörde `.bozuk` uzantısıyla saklanır (her dosya için en çok 5 kopya). Ayar dosyası bozulursa ekran izni ve alışkanlık arama, sen yeniden açana kadar kapalı kalır.
 - Hava durumu, döviz kuru ve arama için sorgular ilgili internet hizmetlerine gider.
 
 ## Kaynaktan çalıştırma

@@ -132,6 +132,7 @@ def ayri_dizin(tmp_path, monkeypatch):
     monkeypatch.setattr(pencere.Pencere, "_ac", yasak)
     monkeypatch.setattr(pencere, "_ileti", yasak)
     monkeypatch.setattr(pencere, "_bip", yasak)
+    monkeypatch.setattr(pencere, "_iletiyi_kapat", yasak, raising=False)
     monkeypatch.setattr(bilgisayar, "uyku_sn", lambda: 0)  # bu bilgisayarın güç ayarı sonucu değiştirmesin
     monkeypatch.setattr(bilgisayar.os, "startfile", yasak)
     monkeypatch.setattr(bilgisayar.webbrowser, "open", yasak)

@@ -60,8 +60,7 @@ class Telefonlar(kayit.Liste):
             return {"hata": "Kod yanlış. Bilgisayardaki pencerede yazan 6 haneyi girin."}
         self.kod, anahtar = "", secrets.token_urlsafe(32)
         ad = re.sub(r"[^\w .,'()+-]", "", ad).strip()[:40] or "Telefon"
-        self.liste.append({"no": max((t["no"] for t in self.liste), default=0) + 1, "ad": ad, "ozet": _ozet(anahtar), "eklendi": f"{datetime.now():%d.%m.%Y}"})
-        self._kaydet()
+        self._kaydet([*self.liste, {"no": max((t["no"] for t in self.liste), default=0) + 1, "ad": ad, "ozet": _ozet(anahtar), "eklendi": f"{datetime.now():%d.%m.%Y}"}])
         return {"anahtar": anahtar}
 
     def tani(self, baslik: str | None) -> dict | None:
@@ -74,9 +73,8 @@ class Telefonlar(kayit.Liste):
     def sil(self, no: int) -> bool:
         kalan = [t for t in self.liste if t["no"] != no]
         silindi = len(kalan) < len(self.liste)
-        self.liste = kalan
         if silindi:
-            self._kaydet()
+            self._kaydet(kalan)
         return silindi
 
 

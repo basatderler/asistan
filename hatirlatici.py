@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 from calendar import monthrange
@@ -95,9 +96,18 @@ class Hatirlaticilar(kayit.Liste):
                 h["asil"] = h["zaman"]
         return h
 
-    def _kaydet(self) -> None:
-        self.liste.sort(key=lambda h: h["zaman"])
-        super()._kaydet()
+    def _sirala(self, liste: list[dict]) -> list[dict]:
+        return sorted(liste, key=lambda h: h["zaman"])  # yerinde sıralanırken başka iş parçacığı listeyi boş görür
+
+    def _kaydet(self, yeni: list[dict] | None = None) -> None:
+        super()._kaydet(self._sirala(self.liste if yeni is None else yeni))
+
+    def _sustu(self) -> None:
+        """Susan alarm diske yazılamasa da susar: `zamani_gelen` her turda yeniden yazmayı dener."""
+        self.liste = self._sirala(self.liste)
+        with contextlib.suppress(OSError):
+            self._yaz()
+        self.degisti()
 
     def kur(self, metin: str, alarm: bool = False, tekrar: str = "", **ne_zaman: object) -> dict:
         simdi = datetime.now()
@@ -113,8 +123,7 @@ class Hatirlaticilar(kayit.Liste):
             h.update(tekrar=tekrar, asil=h["zaman"])
             an = sonraki(h, max(simdi, an - timedelta(seconds=1)))
             h["zaman"] = an.isoformat(timespec="seconds")
-        self.liste.append(h)
-        self._kaydet()
+        self._kaydet([*self.liste, h])
         return {"kuruldu": True, "no": no, "zaman": soyle(an, simdi), **({"tekrar": tekrar_soyle(h)} if tekrar else {})}
 
     def goster(self) -> list[dict]:
@@ -134,7 +143,7 @@ class Hatirlaticilar(kayit.Liste):
         self.liste = [h for h in self.liste if h not in silinen]
         for h in suren:
             h.update(zaman=sonraki(h, simdi).isoformat(timespec="seconds"), caliyor=False, gecikti=False)
-        self._kaydet()
+        self._sustu()
         sonuc: dict = {"silindi": [h["metin"] for h in silinen]} if silinen else {}
         if suren:
             sonuc["susturuldu"] = [{"no": h["no"], "metin": h["metin"], "tekrar": tekrar_soyle(h), "siradaki": soyle(datetime.fromisoformat(h["zaman"]), simdi)} for h in suren]
@@ -150,10 +159,11 @@ class Hatirlaticilar(kayit.Liste):
         if len(hedef) != 1:
             return {"hata": ("" if calan else "Şu an çalan yok. ") + "Hangisi olduğu belli değil, hiçbir şey silinmedi." if self.liste else "Kurulu hatırlatıcı yok.", "kurulu": self.goster()}
         h = hedef[0]
+        if h["caliyor"] and not h.get("tekrar"):
+            return self.sustur(h["no"])
         if h.get("tekrar") and not tamamen:  # az önce susan alarm için "kapat" denmiş olabilir: yarınki sessizce yok olmasın
             return {"hata": "Şu an çalmıyor ve tekrarlıyor, silinmedi. Kullanıcı bir daha hiç çalmasın dediyse no ve tamamen=true ile yeniden çağır, demediyse önce sor.", "kurulu": self.goster()}
-        self.liste = [x for x in self.liste if x is not h]
-        self._kaydet()
+        self._kaydet([x for x in self.liste if x is not h])
         return {"silindi": [h["metin"]], **({"not": f"Tekrarlayan ({tekrar_soyle(h)}) tamamen silindi, bir daha çalmayacak."} if h.get("tekrar") else {})}
 
     def ertele(self, no: int, dakika: int = 5) -> None:
@@ -164,31 +174,31 @@ class Hatirlaticilar(kayit.Liste):
                 if h.get("tekrar"):
                     an = min(an, sonraki(h, simdi))  # ertelenen, sıradaki asıl saatin üstünden atlamasın
                 h.update(zaman=an.isoformat(timespec="seconds"), caliyor=False, gecikti=False)
-        self._kaydet()
+        self._sustu()
 
     def zamani_gelen(self) -> bool:
         """Zamanı gelenleri çalmaya başlatır; yeni çalan varsa True. Tekrarlayanın kaçan zamanlarından yalnızca sonuncusu çalar."""
-        simdi, yeni = datetime.now(), False
+        simdi, yeni, duzeldi = datetime.now(), False, False
         for h in self.liste:
             an = eski = datetime.fromisoformat(h["zaman"])
             if h.get("tekrar") and not h["caliyor"]:
                 s = sonraki(h, max(simdi, datetime.fromisoformat(h["asil"]) - timedelta(seconds=1)))
                 if an > sonraki(h, s):  # bilgisayarın saati ileri gidip düzelmiş. Tek seferlik fark sayılmaz: az önce susan yeniden çalmasın
                     an = eski = s
-                    h["zaman"] = s.isoformat(timespec="seconds")
+                    h["zaman"], duzeldi = s.isoformat(timespec="seconds"), True
             while h.get("tekrar") and an <= simdi and (s := sonraki(h, an)) <= simdi:
                 an = s
             if an <= simdi and (not h["caliyor"] or an != eski):  # dünkü kapatılmadıysa bugünkü yeniden çalar
                 h.update(zaman=an.isoformat(timespec="seconds"), caliyor=True, gecikti=simdi - an > timedelta(minutes=2))
                 yeni = True
-        if yeni:
-            self.liste.sort(key=lambda h: h["zaman"])
+        if yeni or duzeldi:
+            self.liste = self._sirala(self.liste)
         if self.liste != self.diskteki:  # alarm kaydı beklemez: yazılamazsa sonraki turda yeniden denenir
             try:
                 self._yaz(())
             except OSError as hata:
                 if yeni:
                     log.warning("Çalan alarm kaydedilemedi, yeniden denenecek: %s", type(hata).__name__)
-        if yeni:
+        if yeni or duzeldi:
             self.degisti()
         return yeni

@@ -69,6 +69,7 @@ async def test_test_kipinde_baglanmaz(ac, http):  # noqa: F811
     g = SahteGemini()
     adres = await ac(g, uyandirici=SahteKulak)
     async with http.ws_connect(adres + "/ses?bekle=1", origin=adres) as ws:
+        await oku(ws, "bekliyor")  # dinlemeye başlamadan gelen ses atılır
         await ws.send_json({"tur": "deneme", "acik": True})
         for _ in range(3):
             await ws.send_bytes(SOZ)
@@ -83,6 +84,7 @@ async def test_baglanti_hatasindan_sonra_yine_bekler(ac, http):  # noqa: F811
     g = SahteGemini(hatalar=[Exception("429 quota")])
     adres = await ac(g, uyandirici=SahteKulak)
     async with http.ws_connect(adres + "/ses?bekle=1", origin=adres) as ws:
+        await oku(ws, "bekliyor")  # dinlemeye başlamadan gelen ses atılır
         await ws.send_bytes(SOZ)
         assert (await oku(ws, "hata"))[0][-1]["kod"] == "sinir"
         await oku(ws, "bekliyor")
@@ -154,6 +156,7 @@ async def test_uyaninca_uzaktaki_ses_google_a_gitmez(ac, http):  # noqa: F811
     g = SahteGemini(lambda o, n: n == 60 and o.ver(duyulan("Saat kaç?"), soylenen("Üç."), icerik(**BITTI)))
     adres = await ac(g, uyandirici=SahteKulak)
     async with http.ws_connect(adres + "/ses?bekle=1", origin=adres) as ws:
+        await oku(ws, "bekliyor")  # dinlemeye başlamadan gelen ses atılır
         await ws.send_bytes(SOZ)
         olaylar, _ = await oku(ws, "uyandi")
         assert 0.05 < olaylar[-1]["esik"] < 0.12  # sayfa da televizyonu konuşma sayıp uyanık kalmasın

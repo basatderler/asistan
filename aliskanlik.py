@@ -98,7 +98,7 @@ class Aliskanlik:
         self.suruyor = False
         try:
             self.durum = {k: str(v) for k, v in (kayit.oku(self.yol, dict) or {}).items()}
-            bilinmiyor = not self.durum and kayit.bozuk(self.yol).exists()
+            bilinmiyor = not self.durum and bool(kayit.yedekler(self.yol))
         except OSError:
             self.durum, bilinmiyor = {}, True
         if bilinmiyor:  # hangi konuşmalara bakılmayacağı orada yazıyordu
