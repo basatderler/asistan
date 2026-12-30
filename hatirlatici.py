@@ -1,22 +1,34 @@
-"""Hatırlatıcılar ve alarmlar. Diskte durur; çalan, kullanıcı kapatana kadar silinmez."""
+"""Hatırlatıcılar ve alarmlar. Diskte durur; çalan, kullanıcı kapatana kadar silinmez. Tekrarlayan, kapatılınca sıradaki zamanına geçer."""
 
 from __future__ import annotations
 
 import json
 import re
+from calendar import monthrange
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
 GUNLER = ("Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar")
+TEKRARLAR = {  # o gün çalar mı? `asil`: dizinin kurulduğu zaman
+    "her_gun": lambda an, asil: True,
+    "hafta_ici": lambda an, asil: an.weekday() < 5,
+    "hafta_sonu": lambda an, asil: an.weekday() > 4,
+    "her_hafta": lambda an, asil: an.weekday() == asil.weekday(),
+    "her_ay": lambda an, asil: an.day == min(asil.day, monthrange(an.year, an.month)[1]),  # 31'i olmayan ayda son gün
+}
 
 
 def _sade(s: str) -> str:
     return s.replace("I", "ı").replace("İ", "i").strip().lower()
 
 
-def zaman_bul(simdi: datetime, saat: str = "", gun: str = "", dakika_sonra: float | None = None) -> datetime:
-    """Anlaşılmayan veya geçmiş zamanda, kullanıcıya söylenecek nedenle ValueError."""
+def zaman_bul(simdi: datetime, saat: str = "", gun: str = "", dakika_sonra: float | None = None, tekrar: str = "") -> datetime:
+    """Anlaşılmayan veya geçmiş zamanda, kullanıcıya söylenecek nedenle ValueError. Tekrarlayanda geçmiş olabilir: gün oradan alınır, sıradaki zamanı `sonraki` bulur."""
+    if tekrar and dakika_sonra:
+        raise ValueError("Tekrarlayan, dakika_sonra ile kurulamaz; saat gerekir. Saat belli değilse kullanıcıya sor.")
+    if tekrar in ("her_hafta", "her_ay") and not gun:
+        raise ValueError("Hangi gün olduğu belli değil, kullanıcıya sor.")
     if dakika_sonra:
         if not 0 < dakika_sonra <= 366 * 24 * 60:
             raise ValueError("Süre anlaşılamadı.")
@@ -38,7 +50,7 @@ def zaman_bul(simdi: datetime, saat: str = "", gun: str = "", dakika_sonra: floa
         except ValueError:
             raise ValueError("Gün anlaşılamadı, kullanıcıya sor.") from None
         an = an.replace(year=tarih.year, month=tarih.month, day=tarih.day)
-    if an <= simdi:
+    if an <= simdi and not tekrar:
         raise ValueError("Bu zaman geçmişte kalıyor, kullanıcıya sor.")
     return an
 
@@ -49,11 +61,34 @@ def soyle(an: datetime, simdi: datetime) -> str:
     return f"{gun} {an:%H:%M}"
 
 
+def sonraki(h: dict, sonra: datetime) -> datetime:
+    """Tekrarlayan kaydın `sonra`dan sonraki ilk zamanı. Erteleme yalnızca `zaman`ı değiştirdiği için hep `asil`dan hesaplanır."""
+    asil = datetime.fromisoformat(h["asil"])
+    an = sonra.replace(hour=asil.hour, minute=asil.minute, second=0, microsecond=0)
+    while an <= sonra or not TEKRARLAR[h["tekrar"]](an, asil):
+        an += timedelta(days=1)
+    return an
+
+
+def tekrar_soyle(h: dict) -> str:
+    """Ertelenmişse asıl saati de söyler: "bugün 07:05" yanında "her gün 07:00"."""
+    asil = datetime.fromisoformat(h["asil"])
+    saat = f" {asil:%H:%M}" if datetime.fromisoformat(h.get("zaman", h["asil"])).time() != asil.time() else ""
+    ek = {10: "u", 20: "si", 30: "u"}.get(asil.day) or ("", "i", "si", "ü", "ü", "i", "sı", "si", "i", "u")[asil.day % 10]
+    return {"her_gun": "her gün", "hafta_ici": "hafta içi her gün", "hafta_sonu": "hafta sonu her gün", "her_hafta": f"her {GUNLER[asil.weekday()]}", "her_ay": f"her ayın {asil.day}'{ek}"}[h["tekrar"]] + saat
+
+
 class Hatirlaticilar:
     def __init__(self, yol: Path, degisti: Callable[[], None] = lambda: None) -> None:
         self.yol, self.degisti = yol, degisti
         try:
             self.liste: list[dict] = [h for h in json.loads(yol.read_text(encoding="utf-8")) if datetime.fromisoformat(h["zaman"]) and h["no"]]
+            for h in self.liste:
+                h["caliyor"] = False  # çalarken kapanmış: `zamani_gelen` pencereyi göstererek ve geciktiyse söyleyerek yeniden başlatır
+                if h.get("tekrar") not in [*TEKRARLAR]:
+                    h.pop("tekrar", None)
+                else:
+                    datetime.fromisoformat(h.setdefault("asil", h["zaman"]))
         except (OSError, ValueError, KeyError, TypeError):
             self.liste = []
 
@@ -65,45 +100,88 @@ class Hatirlaticilar:
         gecici.replace(self.yol)
         self.degisti()
 
-    def kur(self, metin: str, alarm: bool = False, **ne_zaman: object) -> dict:
+    def kur(self, metin: str, alarm: bool = False, tekrar: str = "", **ne_zaman: object) -> dict:
         simdi = datetime.now()
+        if tekrar and tekrar not in TEKRARLAR:
+            return {"hata": "Böyle bir tekrar kurulamaz. Yalnızca her gün, hafta içi, hafta sonu, haftada bir veya ayda bir olabilir. Kullanıcıya söyle."}
         try:
-            an = zaman_bul(simdi, **ne_zaman)
+            an = zaman_bul(simdi, tekrar=tekrar, **ne_zaman)
         except ValueError as e:
             return {"hata": str(e)}
         no = max((h["no"] for h in self.liste), default=0) + 1
-        self.liste.append({"no": no, "metin": metin.strip()[:200] or ("Alarm" if alarm else "Hatırlatma"), "zaman": an.isoformat(timespec="seconds"), "alarm": alarm, "caliyor": False})
+        h = {"no": no, "metin": metin.strip()[:200] or ("Alarm" if alarm else "Hatırlatma"), "zaman": an.isoformat(timespec="seconds"), "alarm": alarm, "caliyor": False}
+        if tekrar:
+            h.update(tekrar=tekrar, asil=h["zaman"])
+            an = sonraki(h, max(simdi, an - timedelta(seconds=1)))
+            h["zaman"] = an.isoformat(timespec="seconds")
+        self.liste.append(h)
         self._kaydet()
-        return {"kuruldu": True, "no": no, "zaman": soyle(an, simdi)}
+        return {"kuruldu": True, "no": no, "zaman": soyle(an, simdi), **({"tekrar": tekrar_soyle(h)} if tekrar else {})}
 
     def goster(self) -> list[dict]:
         simdi = datetime.now()
-        return [{"no": h["no"], "metin": h["metin"], "zaman": soyle(datetime.fromisoformat(h["zaman"]), simdi), "alarm": h["alarm"], "caliyor": h["caliyor"], "gecikti": h.get("gecikti", False)} for h in self.liste]
+        return [
+            {"no": h["no"], "metin": h["metin"], "zaman": soyle(datetime.fromisoformat(h["zaman"]), simdi), "an": h["zaman"], **({"tekrar": tekrar_soyle(h)} if h.get("tekrar") else {}), "alarm": h["alarm"], "caliyor": h["caliyor"], "gecikti": h.get("gecikti", False)}
+            for h in self.liste
+        ]
 
-    def sil(self, no: int | None = None) -> dict:
-        """no yoksa: çalan varsa onu susturur, yoksa ve tek kayıt varsa onu siler."""
-        if no is None:
-            hedef = [h for h in self.liste if h["caliyor"]] or (self.liste if len(self.liste) == 1 else [])
-        else:
-            hedef = [h for h in self.liste if h["no"] == no]
-        if not hedef:
-            return {"hata": "Hangisi olduğu belli değil." if self.liste else "Kurulu hatırlatıcı yok.", "kurulu": self.goster()}
-        self.liste = [h for h in self.liste if h not in hedef]
+    def sustur(self, no: int | None = None) -> dict:
+        """Yalnızca çalanlara dokunur: tek seferlik silinir, tekrarlayan sıradaki zamanına geçer."""
+        calan = [h for h in self.liste if h["caliyor"] and no in (None, h["no"])]
+        if not calan:
+            return {"hata": "Şu an çalan yok."}
+        simdi = datetime.now()
+        silinen, suren = [h for h in calan if not h.get("tekrar")], [h for h in calan if h.get("tekrar")]
+        self.liste = [h for h in self.liste if h not in silinen]
+        for h in suren:
+            h.update(zaman=sonraki(h, simdi).isoformat(timespec="seconds"), caliyor=False, gecikti=False)
         self._kaydet()
-        return {"silindi": [h["metin"] for h in hedef]}
+        sonuc: dict = {"silindi": [h["metin"] for h in silinen]} if silinen else {}
+        if suren:
+            sonuc["susturuldu"] = [{"no": h["no"], "metin": h["metin"], "tekrar": tekrar_soyle(h), "siradaki": soyle(datetime.fromisoformat(h["zaman"]), simdi)} for h in suren]
+            sonuc["not"] = "Susturulanlar silinmedi, sıradaki zamanında yine çalacak. Kullanıcı bir daha hiç çalmasın dediyse no ve tamamen=true ile yeniden çağır."
+        return sonuc
+
+    def sil(self, no: int | None = None, tamamen: bool = False) -> dict:
+        """Çalanı, `tamamen` denmedikçe yalnızca susturur. no yoksa: çalan, yoksa tek kayıt."""
+        calan = [h for h in self.liste if h["caliyor"] and no in (None, h["no"])]
+        if calan and not tamamen:
+            return self.sustur(no)
+        hedef = [h for h in self.liste if h["no"] == no] if no is not None else calan or self.liste
+        if len(hedef) != 1:
+            return {"hata": ("" if calan else "Şu an çalan yok. ") + "Hangisi olduğu belli değil, hiçbir şey silinmedi." if self.liste else "Kurulu hatırlatıcı yok.", "kurulu": self.goster()}
+        h = hedef[0]
+        if h.get("tekrar") and not tamamen:  # az önce susan alarm için "kapat" denmiş olabilir: yarınki sessizce yok olmasın
+            return {"hata": "Şu an çalmıyor ve tekrarlıyor, silinmedi. Kullanıcı bir daha hiç çalmasın dediyse no ve tamamen=true ile yeniden çağır, demediyse önce sor.", "kurulu": self.goster()}
+        self.liste = [x for x in self.liste if x is not h]
+        self._kaydet()
+        return {"silindi": [h["metin"]], **({"not": f"Tekrarlayan ({tekrar_soyle(h)}) tamamen silindi, bir daha çalmayacak."} if h.get("tekrar") else {})}
 
     def ertele(self, no: int, dakika: int = 5) -> None:
+        simdi = datetime.now()
         for h in self.liste:
             if h["no"] == no:
-                h.update(zaman=(datetime.now() + timedelta(minutes=dakika)).isoformat(timespec="seconds"), caliyor=False, gecikti=False)
+                an = simdi + timedelta(minutes=dakika)
+                if h.get("tekrar"):
+                    an = min(an, sonraki(h, simdi))  # ertelenen, sıradaki asıl saatin üstünden atlamasın
+                h.update(zaman=an.isoformat(timespec="seconds"), caliyor=False, gecikti=False)
         self._kaydet()
 
     def zamani_gelen(self) -> bool:
-        """Zamanı gelenleri çalmaya başlatır; yeni çalan varsa True."""
-        simdi = datetime.now()
-        yeni = [h for h in self.liste if not h["caliyor"] and datetime.fromisoformat(h["zaman"]) <= simdi]
-        for h in yeni:
-            h.update(caliyor=True, gecikti=simdi - datetime.fromisoformat(h["zaman"]) > timedelta(minutes=2))
+        """Zamanı gelenleri çalmaya başlatır; yeni çalan varsa True. Tekrarlayanın kaçan zamanlarından yalnızca sonuncusu çalar."""
+        simdi, yeni = datetime.now(), False
+        for h in self.liste:
+            an = eski = datetime.fromisoformat(h["zaman"])
+            if h.get("tekrar") and not h["caliyor"]:
+                s = sonraki(h, max(simdi, datetime.fromisoformat(h["asil"]) - timedelta(seconds=1)))
+                if an > sonraki(h, s):  # bilgisayarın saati ileri gidip düzelmiş. Tek seferlik fark sayılmaz: az önce susan yeniden çalmasın
+                    an = eski = s
+                    h["zaman"] = s.isoformat(timespec="seconds")
+            while h.get("tekrar") and an <= simdi and (s := sonraki(h, an)) <= simdi:
+                an = s
+            if an <= simdi and (not h["caliyor"] or an != eski):  # dünkü kapatılmadıysa bugünkü yeniden çalar
+                h.update(zaman=an.isoformat(timespec="seconds"), caliyor=True, gecikti=simdi - an > timedelta(minutes=2))
+                yeni = True
         if yeni:
             self._kaydet()
-        return bool(yeni)
+        return yeni

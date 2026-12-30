@@ -3,9 +3,10 @@
 import asyncio
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
+import aiohttp
 import pytest
 import dosyalar
 import pencere
@@ -115,6 +116,102 @@ async def test_hatirlatma_calar_ve_kapanir(ac, sayfa, ayri_dizin, tmp_path):
     kayit = json.loads((sunucu.DIZIN / "hatirlatici.json").read_text(encoding="utf-8"))
     assert [(k["no"], k["caliyor"]) for k in kayit] == [(1, False), (2, False)]
     assert await sayfa.title() == "Asistan"
+
+
+async def test_hatirlatici_listesi_gorunur_ve_silinir(ac, sayfa, ayri_dizin, tmp_path):
+    ayri_dizin[sunucu.KASA] = IYI
+    adres = await ac(SahteGemini())
+    h = ac.son["hatirlaticilar"]
+    await sayfa.goto(adres)
+    await sayfa.click("#kuruluac")
+    await expect(sayfa.locator("#kurulubos")).to_be_visible()
+    h.kur("<img src=x onerror=alert(1)> <b>İlaç</b>", tekrar="her_ay", saat="09:00", gun="2099-01-15")
+    h.kur("Uyan", alarm=True, tekrar="hafta_ici", saat="07:00", gun="2098-12-31")
+    h.kur("Çay", saat="10:00", gun="2099-02-01")
+    satir = sayfa.locator("#kurulular li")
+    await expect(satir).to_have_count(3)
+    await expect(sayfa.locator("#kurulubos")).to_be_hidden()
+    await expect(sayfa.locator("#kuruluac")).to_have_text("Hatırlatıcılar (3)")
+    await expect(sayfa.locator("#siradaki")).to_have_text("Sıradaki alarm: 31.12.2098 Çarşamba 07:00 (hafta içi her gün), Uyan (2 tane daha)")
+    await expect(satir.nth(1)).to_contain_text("<img src=x onerror=alert(1)> <b>İlaç</b>")
+    await expect(satir.nth(1).locator("small")).to_have_text("15.01.2099 Perşembe 09:00 (her ayın 15'i)")
+    await expect(satir.nth(2).locator("small")).to_have_text("01.02.2099 Pazar 10:00")
+    assert await sayfa.locator("#kurulular img, #kurulular b").count() == 0
+    await sayfa.screenshot(path=tmp_path / "hatirlaticilar.png")
+    await satir.nth(1).locator("button").click()
+    await expect(satir).to_have_count(2)
+    await satir.nth(0).locator("button").click()
+    await expect(satir).to_have_count(1)
+    assert [k["metin"] for k in json.loads((sunucu.DIZIN / "hatirlatici.json").read_text(encoding="utf-8"))] == ["Çay"]
+    await sayfa.click("#kurulukapat")
+    await expect(sayfa.locator("#kurulukutu")).to_be_hidden()
+
+
+async def test_tekrarlayan_alarm_tamam_deyince_surer(ac, sayfa, ayri_dizin):
+    ayri_dizin[sunucu.KASA] = IYI
+    simdi = datetime.now().replace(second=0, microsecond=0)
+    an = (simdi - timedelta(minutes=1)).isoformat()
+    (sunucu.DIZIN / "hatirlatici.json").write_text(json.dumps([{"no": 1, "metin": "Uyan", "zaman": an, "asil": an, "tekrar": "her_gun", "alarm": True, "caliyor": False}]), encoding="utf-8")
+    adres = await ac(SahteGemini())
+    h = ac.son["hatirlaticilar"]
+    await sayfa.add_init_script("window.zil = 0; const B = AudioContext; window.AudioContext = class extends B { constructor(...a) { super(...a); window.zil++; } }; speechSynthesis.speak = () => {}")  # bilgisayar konuşmasın
+    await sayfa.goto(adres)
+    await expect(sayfa.locator("#hatirlatma")).to_be_visible()
+    await expect(sayfa.locator("#kurulular li")).to_have_count(0)  # çalan, listede değil
+    h.degisti()  # başka bir değişiklik zili baştan başlatmaz
+    await sayfa.wait_for_timeout(300)
+    assert await sayfa.evaluate("window.zil") == 1
+    h.liste[0]["asil"] = simdi.isoformat()  # kapatılmadan sonraki zamanı geldi
+    for _ in range(60):
+        if await sayfa.evaluate("window.zil") == 2:
+            break
+        await sayfa.wait_for_timeout(50)
+    assert await sayfa.evaluate("window.zil") == 2
+    await sayfa.evaluate("() => { document.querySelector('#tamam').click(); document.querySelector('#tamam').click() }")  # çift tık diziyi silmez
+    await expect(sayfa.locator("#hatirlatma")).to_be_hidden()
+    await expect(sayfa.locator("#siradaki")).to_have_text(re.compile(r"^Sıradaki alarm: yarın \d\d:\d\d \(her gün\), Uyan$"))
+    await sayfa.wait_for_timeout(300)
+    assert [(k["no"], k["caliyor"]) for k in h.liste] == [(1, False)]
+
+
+async def test_araya_giren_hatirlatma_alarmi_kisaltmaz_susturulan_alarm_kesilir(ac, sayfa, ayri_dizin):
+    ayri_dizin[sunucu.KASA] = IYI
+    adres = await ac(SahteGemini())
+    h = ac.son["hatirlaticilar"]
+    await sayfa.clock.install()
+    await sayfa.add_init_script("window.vurus = 0; const o = AudioContext.prototype.createOscillator; AudioContext.prototype.createOscillator = function () { window.vurus++; return o.call(this); }; speechSynthesis.speak = () => {}")
+    await sayfa.goto(adres)
+    await expect(sayfa.locator("#kuruluac")).to_have_text("Hatırlatıcılar")
+    kayit = lambda no, metin, alarm: {"no": no, "metin": metin, "zaman": "2026-01-01T07:00:00", "alarm": alarm, "caliyor": True, "gecikti": False}  # noqa: E731
+
+    async def vurus(sn: int) -> int:
+        once = await sayfa.evaluate("window.vurus")
+        await sayfa.clock.run_for(sn * 1000)
+        return (await sayfa.evaluate("window.vurus") - once) // 2  # her vuruş iki ses
+
+    h.liste.append(kayit(1, "Uyan", True))
+    h.degisti()
+    await expect(sayfa.locator("#calan")).to_have_text("Uyan")
+    assert await vurus(6) == 4
+    h.liste.append(kayit(2, "İlaç", False))
+    h.degisti()
+    await expect(sayfa.locator("#calan")).to_have_text("Uyan\nİlaç")
+    assert await vurus(15) == 10  # ikinci vuruşta susmadı
+    h.sustur(1)
+    await expect(sayfa.locator("#calan")).to_have_text("İlaç")
+    assert await vurus(15) == 0
+
+
+async def test_hatirlatici_silmeyi_baska_site_isteyemez(ac):
+    adres = await ac(SahteGemini())
+    h = ac.son["hatirlaticilar"]
+    h.kur("Uyan", tekrar="her_gun", saat="07:00")
+    async with aiohttp.ClientSession() as http:
+        for basliklar in ({"Origin": "http://kotu.site"}, {}):
+            async with http.post(adres + "/hatirlatici", json={"no": 1, "islem": "sil"}, headers=basliklar) as r:
+                assert r.status == 403 and len(h.liste) == 1
+        async with http.post(adres + "/hatirlatici", json={"no": 1, "islem": "sil"}, headers={"Origin": adres}) as r:
+            assert r.status == 200 and h.liste == []
 
 
 async def test_onay_dugmesi_ve_hafiza(ac, sayfa, ayri_dizin, tmp_path):

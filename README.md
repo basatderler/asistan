@@ -32,6 +32,7 @@ Hangi tarayıcıyı kullandığın fark etmez: pencere, Windows'un WebView2 bile
 - **Bilgisayarla birlikte başlar:** Kurulumda işaretliyse penceresini göstermeden açılır. İstemezsen Görev Yöneticisi > Başlangıç uygulamaları'ndan kapat.
 - **Ada:** Soldaki turkuaz nokta "Asistan" denmesini beklediğini gösterir. Dinlerken renkler salınır, duyduğu söz ve cevabı adanın altındaki baloncukta çıkar. Baloncuğa sol tık pencereyi açar, sağ tık baloncuğu kapatır.
 - **Pencere:** "Pencereni aç" de, baloncuğa tıkla veya kısayola bas. Pencereyi kapatınca program durmaz: mikrofon pencerede olduğu için yerine görünmez bir pencere açılır. Alarm çalınca pencere kendiliğinden gelir.
+- **Hatırlat:** "10 dakika sonra çayı hatırlat", "hafta içi her sabah 7'de uyandır", "her ayın 15'inde kirayı hatırlat" de. Tekrarlayan, susturulunca sonraki zamanında yine çalar; tamamen kaldırmak için "bunu bir daha çalma" de veya penceredeki **Hatırlatıcılar** listesinden sil.
 - **Ekranı kullandır:** Pencereden “Ekranımı görüp kullanabilsin” seçeneğini aç, sonra "Not Defteri'ne şunu yaz", "bu listede kahveyi işaretle" gibi iste. Ekrana yalnızca sen isteyince bakar; o sırada ekranın çevresi turkuaz olur.
   - Durdurmak için "dur" de veya iki kez Esc'e bas. "Dur" bu bilgisayarda çevrimdışı da dinlenir. Fareyi veya klavyeyi kullanırsan bekler, bırakınca sürdürür.
   - Gönder, Sil, Öde, Paylaş gibi düğmelere ve mesaj kutusunda Enter'a basmadan önce "evet" demeni bekler. Şifre kutusuna, komut satırına ve kendi penceresine dokunmaz.
